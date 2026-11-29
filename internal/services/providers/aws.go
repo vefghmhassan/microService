@@ -6,14 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/ec2"
-	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/lightsail"
 	lightsailtypes "github.com/aws/aws-sdk-go-v2/service/lightsail/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -84,13 +83,16 @@ func (p *awsProvider) Validate(ctx context.Context) error {
 func (p *awsProvider) Regions(ctx context.Context) ([]Option, error) {
 	var out []Option
 	if p.typ == "aws_ec2" {
-		r, err := ec2.NewFromConfig(p.cfg).DescribeRegions(ctx, &ec2.DescribeRegionsInput{})
-		if err != nil {
+		var result struct {
+			Regions []struct {
+				Name string `xml:"regionName"`
+			} `xml:"regionInfo>item"`
+		}
+		if err := ec2Query(ctx, p.cfg, "DescribeRegions", url.Values{}, &result); err != nil {
 			return nil, err
 		}
-		for _, v := range r.Regions {
-			id := aws.ToString(v.RegionName)
-			out = append(out, Option{ID: id, Name: id})
+		for _, region := range result.Regions {
+			out = append(out, Option{ID: region.Name, Name: region.Name})
 		}
 	} else {
 		r, err := lightsail.NewFromConfig(p.cfg).GetRegions(ctx, &lightsail.GetRegionsInput{})
@@ -147,13 +149,22 @@ func (p *awsProvider) Existing(ctx context.Context, region string) ([]AWSInstanc
 	}
 	out := []AWSInstance{}
 	if p.typ == "aws_ec2" {
-		pages := ec2.NewDescribeInstancesPaginator(ec2.NewFromConfig(cfg), &ec2.DescribeInstancesInput{})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
+		token := ""
+		seen := map[string]bool{}
+		for {
+			page, err := describeEC2(ctx, cfg, "", token)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, ec2Instances(page, region)...)
+			token = page.NextToken
+			if token == "" {
+				break
+			}
+			if seen[token] {
+				return nil, errors.New("EC2 repeated a pagination token")
+			}
+			seen[token] = true
 		}
 	} else {
 		client := lightsail.NewFromConfig(cfg)
@@ -183,7 +194,7 @@ func (p *awsProvider) Inspect(ctx context.Context, ref string) (AWSInstance, err
 		return AWSInstance{}, err
 	}
 	if p.typ == "aws_ec2" {
-		r, err := ec2.NewFromConfig(cfg).DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+		r, err := describeEC2(ctx, cfg, id, "")
 		if err != nil {
 			return AWSInstance{}, awsInstanceError(err)
 		}
@@ -204,41 +215,36 @@ func (p *awsProvider) Inspect(ctx context.Context, ref string) (AWSInstance, err
 	return lightsailInstance(*r.Instance, cfg.Region), nil
 }
 
-func ec2Instances(r *ec2.DescribeInstancesOutput, region string) []AWSInstance {
+func ec2Instances(page ec2Page, region string) []AWSInstance {
 	var out []AWSInstance
-	for _, res := range r.Reservations {
+	for _, res := range page.Reservations {
 		for _, v := range res.Instances {
-			id := aws.ToString(v.InstanceId)
-			state := ""
-			if v.State != nil {
-				state = string(v.State.Name)
-			}
-			if state == "terminated" {
+			if v.State == "terminated" {
 				continue
 			}
 			i := AWSInstance{Instance: Instance{
-				Ref: region + "/" + id, Name: id, Region: region, Status: state, IPv4: aws.ToString(v.PublicIpAddress),
+				Ref: region + "/" + v.ID, Name: v.ID, Region: region, Status: v.State, IPv4: v.IPv4,
 			}}
-			if owner := aws.ToString(res.OwnerId); owner != "" && id != "" {
-				i.Identity = fmt.Sprintf("arn:aws:ec2:%s:%s:instance/%s", region, owner, id)
+			if res.OwnerID != "" && v.ID != "" {
+				i.Identity = fmt.Sprintf("arn:aws:ec2:%s:%s:instance/%s", region, res.OwnerID, v.ID)
 			}
 			for _, t := range v.Tags {
-				if aws.ToString(t.Key) == "Name" && aws.ToString(t.Value) != "" {
-					i.Name = aws.ToString(t.Value)
+				if t.Key == "Name" && t.Value != "" {
+					i.Name = t.Value
 				}
 			}
-			if v.RootDeviceType != ec2types.DeviceTypeEbs {
+			if v.RootDevice != "ebs" {
 				i.Issue = "EC2 requires an EBS root volume"
 			}
-			if v.InstanceLifecycle != "" {
+			if v.Lifecycle != "" {
 				i.Issue = "EC2 requires an on-demand instance"
 			}
-			for _, n := range v.NetworkInterfaces {
-				if n.Association != nil && (elasticIP(n.Association.IpOwnerId) || n.Association.CarrierIp != nil || n.Association.CustomerOwnedIp != nil) {
+			for _, n := range v.Interfaces {
+				if n.Association.elasticIP() || n.Association.CarrierIP != nil || n.Association.CustomerOwnIP != nil {
 					i.Issue = "Elastic IP is attached"
 				}
-				for _, a := range n.PrivateIpAddresses {
-					if a.Association != nil && elasticIP(a.Association.IpOwnerId) {
+				for _, a := range n.PrivateAddresses {
+					if a.Association.elasticIP() {
 						i.Issue = "Elastic IP is attached"
 					}
 				}
@@ -264,11 +270,6 @@ func lightsailInstance(v lightsailtypes.Instance, region string) AWSInstance {
 	}
 	i.checkAddress()
 	return i
-}
-
-func elasticIP(owner *string) bool {
-	value := aws.ToString(owner)
-	return value != "" && value != "amazon"
 }
 
 func (i *AWSInstance) checkAddress() {
@@ -314,18 +315,18 @@ func (p *awsProvider) change(ctx context.Context, ref, identity, action string) 
 		return err
 	}
 	if p.typ == "aws_ec2" {
-		c := ec2.NewFromConfig(cfg)
+		params := url.Values{"InstanceId.1": {id}}
 		switch action {
 		case "stop":
-			_, err = c.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{id}})
+			err = ec2Query(ctx, cfg, "StopInstances", params, nil)
 		case "start":
-			_, err = c.StartInstances(ctx, &ec2.StartInstancesInput{InstanceIds: []string{id}})
+			err = ec2Query(ctx, cfg, "StartInstances", params, nil)
 		case "purge":
 			if i.Status != "shutting-down" {
-				_, err = c.TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{id}})
+				err = ec2Query(ctx, cfg, "TerminateInstances", params, nil)
 			}
 			if err == nil {
-				err = ec2.NewInstanceTerminatedWaiter(c).Wait(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}}, 5*time.Minute)
+				err = p.waitForAWSRemoval(ctx, ref, identity, 15*time.Second)
 			}
 		}
 	} else {
@@ -338,20 +339,21 @@ func (p *awsProvider) change(ctx context.Context, ref, identity, action string) 
 		case "purge":
 			_, err = c.DeleteInstance(ctx, &lightsail.DeleteInstanceInput{InstanceName: aws.String(id)})
 			if err == nil {
-				waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-				defer cancel()
-				err = poll(waitCtx, 3*time.Second, 5*time.Minute, func() (bool, error) {
-					current, err := p.Inspect(waitCtx, ref)
-					if errors.Is(err, ErrNotFound) {
-						return true, nil
-					}
-					if err == nil && current.Identity != identity {
-						return true, nil
-					}
-					return false, err
-				})
+				err = p.waitForAWSRemoval(ctx, ref, identity, 3*time.Second)
 			}
 		}
 	}
 	return awsInstanceError(err)
+}
+
+func (p *awsProvider) waitForAWSRemoval(ctx context.Context, ref, identity string, interval time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return poll(ctx, interval, 5*time.Minute, func() (bool, error) {
+		current, err := p.Inspect(ctx, ref)
+		if errors.Is(err, ErrNotFound) {
+			return true, nil
+		}
+		return err == nil && current.Identity != identity, err
+	})
 }

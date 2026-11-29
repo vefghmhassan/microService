@@ -33,15 +33,18 @@ func TestAWSProviderUsesTheExistingInstance(t *testing.T) {
 					case "DescribeInstances":
 						w.Header().Set("Content-Type", "text/xml")
 						fmt.Fprintf(w, `<DescribeInstancesResponse><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item><instanceId>%s</instanceId><instanceState><name>%s</name></instanceState><rootDeviceType>ebs</rootDeviceType><ipAddress>%s</ipAddress></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`, name, state, ip)
-					case "StopInstances", "StartInstances":
+					case "StopInstances", "StartInstances", "TerminateInstances":
 						if r.FormValue("InstanceId.1") != name {
 							t.Errorf("wrong EC2 instance: %v", r.Form)
 						}
 						writes = append(writes, action)
-						if action == "StopInstances" {
+						switch action {
+						case "StopInstances":
 							state, ip = "stopped", ""
-						} else {
+						case "StartInstances":
 							state, ip = "running", "198.51.100.21"
+						case "TerminateInstances":
+							state, ip = "terminated", ""
 						}
 						w.Header().Set("Content-Type", "text/xml")
 						fmt.Fprintf(w, "<%[1]sResponse></%[1]sResponse>", action)
@@ -104,11 +107,85 @@ func TestAWSProviderUsesTheExistingInstance(t *testing.T) {
 			}
 			want := []string{"StopInstance", "StartInstance"}
 			if typ == "aws_ec2" {
-				want = []string{"StopInstances", "StartInstances"}
+				if err := p.Purge(ctx, current.Ref, "mismatched identity"); err == nil {
+					t.Fatal("wrong identity was allowed for EC2 termination")
+				}
+				if err := p.Purge(ctx, current.Ref, current.Identity); err != nil {
+					t.Fatal(err)
+				}
+				want = []string{"StopInstances", "StartInstances", "TerminateInstances"}
 			}
 			if !slices.Equal(writes, want) {
 				t.Fatalf("writes %v, want %v", writes, want)
 			}
 		})
+	}
+}
+
+func TestEC2QueryUsesSignedPaginationAndInstanceErrors(t *testing.T) {
+	var pages []string
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		if r.Method != http.MethodPost || r.FormValue("Version") != ec2APIVersion ||
+			!strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential=fake/") ||
+			!strings.Contains(auth, "/eu-west-1/ec2/aws4_request") ||
+			r.Header.Get("X-Amz-Security-Token") != "fixture-session" {
+			t.Error("EC2 Query request was not signed for the selected region and session")
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		switch r.FormValue("Action") {
+		case "DescribeRegions":
+			fmt.Fprint(w, `<DescribeRegionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><regionInfo><item><regionName>eu-west-1</regionName></item></regionInfo></DescribeRegionsResponse>`)
+		case "DescribeInstances":
+			if id := r.FormValue("InstanceId.1"); id != "" {
+				if r.FormValue("MaxResults") != "" {
+					t.Error("EC2 forbids pagination size on an instance ID lookup")
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code><Message>gone</Message></Error></Errors></Response>`)
+				return
+			}
+			if r.FormValue("MaxResults") != "100" {
+				t.Error("expected paginated inventory")
+			}
+			token := r.FormValue("NextToken")
+			pages = append(pages, token)
+			if token == "" {
+				fmt.Fprint(w, `<DescribeInstancesResponse><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item><instanceId>i-first</instanceId><instanceState><name>running</name></instanceState><ipAddress>198.51.100.20</ipAddress><rootDeviceType>ebs</rootDeviceType><tagSet><item><key>Name</key><value>database</value></item></tagSet><networkInterfaceSet><item><association><ipOwnerId>amazon</ipOwnerId></association></item></networkInterfaceSet></item></instancesSet></item></reservationSet><nextToken>p2+=/</nextToken></DescribeInstancesResponse>`)
+			} else {
+				fmt.Fprint(w, `<DescribeInstancesResponse><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item><instanceId>i-second</instanceId><instanceState><name>running</name></instanceState><ipAddress>198.51.100.21</ipAddress><rootDeviceType>ebs</rootDeviceType><networkInterfaceSet><item><privateIpAddressesSet><item><association><ipOwnerId>123456789012</ipOwnerId></association></item></privateIpAddressesSet></item></networkInterfaceSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`)
+			}
+		default:
+			t.Error("unexpected action")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	p := &awsProvider{typ: "aws_ec2", cfg: aws.Config{
+		Region: "eu-west-1", BaseEndpoint: aws.String(server.URL), HTTPClient: server.Client(),
+		Credentials: credentials.NewStaticCredentialsProvider("fake", "fake", "fixture-session"),
+	}}
+	ctx := context.Background()
+	regions, err := p.Regions(ctx)
+	if err != nil || len(regions) != 1 || regions[0].ID != "eu-west-1" {
+		t.Fatalf("regions = %v, %v", regions, err)
+	}
+	instances, err := p.Existing(ctx, "eu-west-1")
+	if err != nil || len(instances) != 2 {
+		t.Fatalf("instances = %v, %v", instances, err)
+	}
+	if !slices.Equal(pages, []string{"", "p2+=/"}) || instances[0].Name != "database" ||
+		instances[0].Identity != "arn:aws:ec2:eu-west-1:123456789012:instance/i-first" ||
+		instances[0].Issue != "" || instances[1].Issue != "Elastic IP is attached" {
+		t.Fatalf("pages = %v, instances = %+v", pages, instances)
+	}
+	if _, err := p.Inspect(ctx, "eu-west-1/i-gone"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing EC2 instance = %v", err)
 	}
 }
