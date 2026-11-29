@@ -19,8 +19,17 @@ A service that buys pay-as-you-go servers through provider APIs, checks whether 
 | Linode | Recreate | ✘ |
 | OVHcloud | Recreate | ✘ |
 | Cherry Servers | Recreate (credentials: API token + numeric project ID) | ✘ |
+| AWS EC2 / Lightsail | Stop and start the attached instance (dynamic public IPv4) | ✘ |
 
 When a server is recreated, 3x-ui and the template are installed again automatically.
+
+## Attaching AWS instances
+
+Add an **AWS EC2** or **AWS Lightsail** account, then use **اتصال سرور AWS** on the Servers page to choose an existing instance by Region. EC2 requires an on-demand instance with an EBS root volume. Both services require a dynamic public IPv4 for rotation. Prepare 3x-ui and SSH on the instance first. The attachment form takes the existing SSH user, private key, host-key SHA256 fingerprint, and the 3x-ui loopback address and API token. Existing SSH users need passwordless sudo for Sync actions that require system access.
+
+AWS accounts need read and Stop/Start permissions for the chosen service. EC2 uses `DescribeRegions`, `DescribeInstances`, `StopInstances` and `StartInstances`. Lightsail uses `GetRegions`, `GetInstances`, `GetInstance`, `StopInstance` and `StartInstance`. Account purge also requires `TerminateInstances` or `DeleteInstance` respectively and deletes only attached instances after the account name is confirmed.
+
+Use the **AWS** selector under the template's Inbounds tab and apply the template with Sync. Outbounds, routing, DNS and the selected CDN add-on use the existing settings. A traffic limit triggers Stop/Start and resets the panel's local usage on a verified new IP. A stopped or suspended server stays out of active subscriptions until publication succeeds.
 
 ## Server creation flow (`provision` job)
 
@@ -97,6 +106,32 @@ git pull && docker compose up -d --build updater
 The container fixes the ownership of `./data` on every start, so no `chown` is needed on a new server. Back up `data/master.key` together with `data/microserver.db`. Without the key, the stored tokens and passwords cannot be decrypted.
 
 For frontend development, run `npm run dev` inside `web/`. It proxies `/api` to port 8090.
+
+## Connection quality by operator
+
+Open a server and select **کیفیت اتصال اپراتورها**. The report uses the existing stats interval to collect accepted Xray connections and direct TCP quality by ASN. The counts describe the whole inbound. The probe results describe individual routes and cover a separate seven-day history. The report puts CDN traffic under unknown operator when it cannot verify the client's address.
+
+For a pilot, choose one serving server and two Linux devices, each connected directly to the operator you want to measure:
+
+1. Publish the panel's probe API over HTTPS. When TLS ends at a reverse proxy, set `CONNECTION_PROBE_TRUSTED_PROXIES` to the IPs or CIDRs of the trusted proxies as seen by the panel. The proxy must set `X-Forwarded-Proto: https` and append the real incoming peer to `X-Forwarded-For`. The runner needs direct access to this HTTPS address, and the nodes need to reach it through their ordinary outbound routing.
+2. In 3x-ui, create or select a dedicated low-quota account for each inbound you want to test. Use the same flow and transport requirements as the published configuration. In the server tab, open **حساب‌های تست** and enter the exact 3x-ui account name for each inbound. Select **خواندن آمار نود** to validate the account at the next collection immediately.
+3. In **پروب‌ها**, register each device's ASN and copy its one-time token. Install Xray 26 or later on the probe hosts. Build and copy the runner for each Linux architecture:
+
+   ```bash
+   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/connection-probe ./cmd/connection-probe
+   ```
+
+   On each device, save its token to a file accessible only to the runner and start it with:
+
+   ```bash
+   CONNECTION_PROBE_PANEL=https://panel.example.com \
+   CONNECTION_PROBE_TOKEN_FILE=/path/to/probe.token \
+   ./connection-probe -xray /usr/local/bin/xray
+   ```
+
+4. Once the two probes show as online, use **تست دوباره** for a run or enable **تست دوره‌ای** on the pilot server. Each registered operator receives hourly tests as probe capacity allows. The ASN database must be ready for the panel to verify a probe's source network.
+
+To exercise the runner against local TCP, IPv6, WebSocket, Fragment, Clean IP and Hysteria2 endpoints with a real Xray binary, run `CONNECTION_TEST_XRAY=/path/to/xray go test ./cmd/connection-probe -run TestXrayProbeEndToEnd`.
 
 ## Tests
 

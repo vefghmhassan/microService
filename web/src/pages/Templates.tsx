@@ -3,7 +3,7 @@ import { Link as RouterLink } from 'react-router-dom'
 import { Alert, Button, Card, Flex, Modal, Segmented, Skeleton, Switch, Table, Tabs, Tag, Typography } from 'antd'
 import { CloudOutlined, DeleteOutlined, EditOutlined, LinkOutlined, PlusOutlined, SaveOutlined, SyncOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { del, get, keys, post, put, useAction, useTemplate, useCDNAddons, useReservedPorts } from '../api/hooks'
-import type { InboundTemplate, IPFamily, Job, Link, TemplateResponse, XrayTemplate } from '../api/types'
+import type { InboundScope, InboundTemplate, IPFamily, Job, Link, TemplateResponse, XrayTemplate } from '../api/types'
 import { PageHeader } from '../components/PageHeader'
 import { StatusTag } from '../components/StatusTag'
 import { JsonEditor } from '../components/JsonEditor'
@@ -16,6 +16,7 @@ import { OutboundsEditor } from '../components/template/OutboundsEditor'
 import { AdvancedXray } from '../components/template/AdvancedXray'
 import { RoutingEditor, type RoutingValue } from '../components/template/RoutingEditor'
 import { serverStatus, syncStatus } from '../lib/labels'
+import { isAWSServer } from '../lib/aws'
 import { prettyJSON, timeAgo } from '../lib/format'
 import { parse, parseArray, type Obj } from '../lib/xray'
 import { cdnPresets, freePort, presetInbound, type CDNPreset } from '../lib/cdnPresets'
@@ -41,6 +42,7 @@ function view(data: TemplateResponse, family: IPFamily): TemplateResponse {
 export function Templates() {
   const { data: all, isLoading } = useTemplate()
   const [family, setFamily] = useState<IPFamily>('v4')
+  const [scope, setScope] = useState<InboundScope>('default')
   const openJob = useOpenJob()
   const syncAll = useAction(() => post<Job>('/template/sync'), { success: 'همگام‌سازی در صف قرار گرفت', invalidate: [['jobs']], onSuccess: (j) => openJob(j.id) })
   const resetV6 = useAction(() => put(xrayURL('v6'), { outbounds: '', routing: '', dns: '', observatory: '', full: '' }), {
@@ -48,10 +50,13 @@ export function Templates() {
   })
   if (isLoading || !all) return <Skeleton active />
   const data = view(all, family)
-  const drift = all.servers.filter((s) => s.applied_hash !== (s.ip_family === 'v6' ? all.hash_v6 : all.hash)).length
+  const drift = all.servers.filter((s) => s.applied_hash !== (isAWSServer(s) ? all.hash_aws : s.ip_family === 'v6' ? all.hash_v6 : all.hash)).length
   const v6Count = all.servers.filter((s) => s.ip_family === 'v6').length
   // 3x-ui names inbound tags in-<port>-<network>; routing rules refer to them.
-  const inboundTags = data.inbounds.map((i) => `in-${i.port}-${parse(i.stream_settings).network ?? 'tcp'}`)
+  const inboundTags = [...new Set(data.inbounds.map((i) => `in-${i.port}-${parse(i.stream_settings).network ?? 'tcp'}`))]
+  const shownScope = family === 'v6' ? 'default' : scope
+  const scopedInbounds = data.inbounds.filter((i) => (i.scope ?? 'default') === shownScope)
+  const scopedServers = data.servers.filter((s) => isAWSServer(s) === (shownScope === 'aws'))
 
   return (
     <>
@@ -74,7 +79,13 @@ export function Templates() {
       {data.xray.full && <Alert type="info" showIcon style={{ marginBottom: 16 }} title="حالت پیشرفته فعال است: کل تمپلیت Xray از تب «پیشرفته» روی پنل‌ها نوشته می‌شود؛ تغییرات تب‌های خروجی/روتینگ/DNS هم داخل همان ذخیره می‌شود." />}
       {drift > 0 && <Alert type="warning" showIcon style={{ marginBottom: 16 }} title={`${drift} سرور با تمپلیت فعلی همگام نیستند.`} />}
       <Tabs items={[
-        { key: 'inbounds', label: `ورودی‌ها (${data.inbounds.length})`, children: <Inbounds list={data.inbounds} all={all.inbounds} servers={data.servers} family={family} /> },
+        { key: 'inbounds', label: `ورودی‌ها (${scopedInbounds.length})`, children: <>
+          {family === 'v4' && <Flex style={{ marginBottom: 12 }}>
+            <Segmented aria-label="مجموعهٔ ورودی‌ها" value={shownScope} onChange={setScope}
+              options={[{ value: 'default', label: 'فعلی' }, { value: 'aws', label: 'AWS' }]} />
+          </Flex>}
+          <Inbounds key={`${family}:${shownScope}`} list={scopedInbounds} all={all.inbounds} servers={scopedServers} family={family} scope={shownScope} />
+        </> },
         { key: 'outbounds', label: 'خروجی‌ها', children: <XrayForm key={family} xray={data.xray} family={family} part="outbounds" inboundTags={inboundTags} servers={data.servers} /> },
         { key: 'routing', label: 'روتینگ و بالانسر', children: <XrayForm key={family} xray={data.xray} family={family} part="routing" inboundTags={inboundTags} /> },
         { key: 'dns', label: 'DNS', children: <DNSPart key={family} xray={data.xray} family={family} /> },
@@ -86,7 +97,7 @@ export function Templates() {
               { title: 'سرور', dataIndex: 'name' },
               { title: 'IP', dataIndex: 'ipv4', render: (_: string, s) => <ServerIP server={s} /> },
               { title: 'وضعیت', dataIndex: 'status', render: (s: string) => <StatusTag map={serverStatus} value={s} /> },
-              { title: 'تمپلیت', render: (_, s) => <StatusTag map={syncStatus} value={s.applied_hash === data.hash ? 'synced' : s.sync_status === 'failed' ? 'failed' : 'drift'} /> },
+              { title: 'تمپلیت', render: (_, s) => <StatusTag map={syncStatus} value={s.applied_hash === (isAWSServer(s) ? all.hash_aws : data.hash) ? 'synced' : s.sync_status === 'failed' ? 'failed' : 'drift'} /> },
             ]} />
           ),
         },
@@ -169,7 +180,7 @@ function DNSPart({ xray, family }: { xray: XrayTemplate; family: IPFamily }) {
   )
 }
 
-function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all: InboundTemplate[]; servers: TemplateResponse['servers']; family: IPFamily }) {
+function Inbounds({ list, all, servers, family, scope }: { list: InboundTemplate[]; all: InboundTemplate[]; servers: TemplateResponse['servers']; family: IPFamily; scope: InboundScope }) {
   const [editing, setEditing] = useState<InboundTemplate | 'new' | null>(null)
   const [initial, setInitial] = useState<Partial<InboundTemplate>>()
   const [presets, setPresets] = useState(false)
@@ -179,7 +190,7 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
   const reserved = useReservedPorts()
   // Ports taken for this family (its own and the shared "both" inbounds), plus
   // the two kept for the 3x-ui panel and its subscription.
-  const used = [...all.filter((t) => (t.family || 'both') === 'both' || t.family === family).map((t) => t.port), ...reserved]
+  const used = [...all.filter((t) => (t.scope ?? 'default') === scope && ((t.family || 'both') === 'both' || t.family === family)).map((t) => t.port), ...reserved]
   const addons = useCDNAddons()
   // Ports are unique across the shared template and every add-on.
   const usedAll = [...used, ...(addons.data ?? []).flatMap((a) => a.inbounds.map((t) => t.port))]
@@ -188,7 +199,7 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
     setEditing('new')
   }
   const pickPreset = (p: CDNPreset) => {
-    const port = freePort(p.tls, used)
+    const port = freePort(p.tls, usedAll)
     if (!port) return
     setPresets(false)
     openNew({ ...presetInbound(p, port), family } as Partial<InboundTemplate>)
@@ -196,7 +207,7 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
   // The three TLS presets at once, each on its own free Cloudflare port; the
   // last request applies the template to every server.
   const addTrio = useAction(async () => {
-    const taken = [...used]
+    const taken = [...usedAll]
     // gRPC first so it gets 443, the only port Cloudflare documents for it.
     const trio = cdnPresets.filter((p) => p.tls && p.protocol === 'vless').sort((a, b) => Number(b.network === 'grpc') - Number(a.network === 'grpc'))
     const bodies = trio.map((p) => {
@@ -206,7 +217,7 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
       return presetInbound(p, port)
     })
     for (let i = 0; i < bodies.length; i++) {
-      await post('/template/inbounds', { ...bodies[i], family, client_count: 0, sync: i === bodies.length - 1 })
+      await post('/template/inbounds', { ...bodies[i], family, scope, client_count: 0, sync: i === bodies.length - 1 })
     }
   }, { success: 'سه اینباند CDN اضافه شد و روی سرورها اعمال می‌شود', invalidate: [keys.template, keys.servers], onSuccess: () => setPresets(false) })
   const pickPro = (p: ProPreset) => {
@@ -227,7 +238,7 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
     })
     if (!bodies.length) throw new Error('برای هیچ‌کدام پورت آزاد نماند')
     for (let i = 0; i < bodies.length; i++) {
-      await post('/template/inbounds', { ...bodies[i], family, client_count: 0, sync: i === bodies.length - 1 })
+      await post('/template/inbounds', { ...bodies[i], family, scope, client_count: 0, sync: i === bodies.length - 1 })
     }
   }, { success: 'کانفیگ‌های Pro اضافه شد و روی سرورها اعمال می‌شود', invalidate: [keys.template, keys.servers], onSuccess: () => setPro(false) })
   const remove = useAction((id: number) => del(`/template/inbounds/${id}`), { success: 'حذف شد', invalidate: [keys.template, keys.servers] })
@@ -269,7 +280,7 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
           },
         ]}
       />
-      <InboundFormModal value={editing} initial={initial} servers={servers} family={family} onClose={() => setEditing(null)} />
+      <InboundFormModal value={editing} initial={initial} servers={servers} family={family} scope={scope} onClose={() => setEditing(null)} />
       <Modal open={!!links} onCancel={() => setLinks(null)} footer={null} width={720}
         title={links?.cdn
           ? `نمونه لینک‌ها (IP تمیز نمونه ${family === 'v6' ? '2001:db8::1' : '1.2.3.4'}، ساب‌دامین نمونه fr1.example.com)`
@@ -307,9 +318,9 @@ function Inbounds({ list, all, servers, family }: { list: InboundTemplate[]; all
           size="small" rowKey="key" pagination={false} dataSource={cdnPresets}
           columns={[
             { title: 'حالت', dataIndex: 'title', render: (t: string) => <span dir="ltr">{t}</span> },
-            { title: 'پورت', render: (_, p) => freePort(p.tls, used) ?? <Typography.Text type="danger">پورت آزاد نیست</Typography.Text> },
+            { title: 'پورت', render: (_, p) => freePort(p.tls, usedAll) ?? <Typography.Text type="danger">پورت آزاد نیست</Typography.Text> },
             { title: 'توضیح', dataIndex: 'note', render: (n: string) => <Typography.Text type="secondary" style={{ fontSize: 12 }}>{n}</Typography.Text> },
-            { title: '', width: 90, render: (_, p) => <Button size="small" disabled={!freePort(p.tls, used)} onClick={() => pickPreset(p)}>انتخاب</Button> },
+            { title: '', width: 90, render: (_, p) => <Button size="small" disabled={!freePort(p.tls, usedAll)} onClick={() => pickPreset(p)}>انتخاب</Button> },
           ]}
         />
       </Modal>

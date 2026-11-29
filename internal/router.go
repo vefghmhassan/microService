@@ -23,6 +23,10 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	api.Get("/healthz", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
 	api.Get("/version", func(c *fiber.Ctx) error { return c.JSON(version.Get()) })
 
+	api.Post("/connection-probes/work", a.PollConnectionProbe)
+	api.Post("/connection-probes/results", a.FinishConnectionProbe)
+	api.Get("/connection-probes/verify/:nonce", a.VerifyConnectionProbe)
+
 	exists := func(id uint) bool {
 		var n int64
 		a.DB.Model(&models.AdminUser{}).Where("id = ?", id).Count(&n)
@@ -47,11 +51,16 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Delete("/providers/:id", a.DeleteProvider)
 	p.Post("/providers/:id/test", a.TestProvider)
 	p.Get("/providers/:id/regions", a.ProviderRegions)
+	p.Get("/providers/:id/instances", a.ProviderInstances)
 	p.Get("/providers/:id/plans", a.ProviderPlans)
 	p.Get("/providers/:id/billing", a.ProviderBilling)
 
 	p.Get("/servers", a.ListServers)
 	p.Post("/servers", a.CreateServer)
+	p.Post("/servers/attach-aws", a.AttachAWS)
+	p.Post("/servers/:id/stop", a.AWSPower("stop"))
+	p.Post("/servers/:id/start", a.AWSPower("start"))
+	p.Post("/servers/:id/aws-resume", a.AWSPower("resume"))
 	p.Post("/servers/bulk", a.BulkServerAction)
 	p.Get("/servers/:id", a.GetServer)
 	p.Put("/servers/:id", a.UpdateServer)
@@ -72,6 +81,13 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Get("/servers/:id/live", a.ServerLive)
 	p.Get("/servers/:id/panel-access", a.ServerPanelAccess)
 	p.Get("/servers/:id/inbounds", a.ServerInbounds)
+	p.Get("/servers/:id/connection-quality", a.ServerConnectionQuality)
+	p.Put("/servers/:id/connection-quality", a.SetServerConnectionMonitor)
+	p.Put("/servers/:id/connection-quality/inbounds/:port", a.SetServerConnectionCredential)
+	p.Post("/servers/:id/connection-quality/tests", a.RequestServerConnectionTests)
+	p.Get("/connection-probes/devices", a.ListConnectionProbes)
+	p.Post("/connection-probes/devices", a.CreateConnectionProbe)
+	p.Delete("/connection-probes/devices/:id", a.DeleteConnectionProbe)
 	p.Post("/servers/:id/stats", a.RefreshStats)
 	p.Post("/servers/:id/replace", a.ReplaceServer)
 	p.Post("/servers/:id/panel-access", a.ServerAction(orchestrator.KindPanelAccess))

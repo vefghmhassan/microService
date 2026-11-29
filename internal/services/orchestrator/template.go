@@ -33,6 +33,7 @@ type Snapshot struct {
 	Inbounds []models.InboundTemplate
 	Hash     string
 	HashV6   string
+	HashAWS  string
 
 	// AddonInbounds are the CDN add-ons' inbounds by add-on ID, and
 	// AddonHashes their content hashes; they stay out of Inbounds and of the
@@ -97,6 +98,20 @@ func (snap *Snapshot) HashFor(family string) string {
 	return snap.Hash
 }
 
+const InboundDefault = "default"
+const InboundAWS = "aws"
+
+func inboundMatchesServer(t models.InboundTemplate, s *models.Server) bool {
+	return (t.Scope == InboundAWS) == s.IsAWS()
+}
+
+func (snap *Snapshot) HashForServer(s *models.Server) string {
+	if s.IsAWS() {
+		return snap.HashAWS
+	}
+	return snap.HashFor(s.Family())
+}
+
 // LoadSnapshot reads the shared template and its per-family content hashes.
 func LoadSnapshot(db *gorm.DB) (*Snapshot, error) {
 	var snap Snapshot
@@ -121,6 +136,7 @@ func LoadSnapshot(db *gorm.DB) (*Snapshot, error) {
 	}
 	snap.Hash = snap.hash(models.FamilyV4)
 	snap.HashV6 = snap.hash(models.FamilyV6)
+	snap.HashAWS = snap.scopedHash(models.FamilyV4, true)
 	snap.AddonHashes = map[uint]string{}
 	for id, ins := range snap.AddonInbounds {
 		snap.AddonHashes[id] = AddonHash(ins)
@@ -143,7 +159,9 @@ func AddonHash(ins []models.InboundTemplate) string {
 // hash is the content hash of what a server of the family gets. The IPv4
 // hash is computed as before the families existed, so IPv4 servers stay in
 // sync across the upgrade.
-func (snap *Snapshot) hash(family string) string {
+func (snap *Snapshot) hash(family string) string { return snap.scopedHash(family, false) }
+
+func (snap *Snapshot) scopedHash(family string, aws bool) string {
 	x := snap.XrayFor(family)
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00", canonical(x.Outbounds), canonical(x.Routing), canonical(x.DNS), canonical(x.Observatory))
@@ -152,7 +170,7 @@ func (snap *Snapshot) hash(family string) string {
 	}
 	ins := []models.InboundTemplate{}
 	for _, in := range snap.Inbounds {
-		if forFamily(in, family) {
+		if forFamily(in, family) && (in.Scope == InboundAWS) == aws {
 			ins = append(ins, in)
 		}
 	}
@@ -195,11 +213,11 @@ func (snap *Snapshot) For(s *models.Server) *Snapshot {
 	out := *snap
 	out.Xray = snap.XrayFor(fam)
 	out.XrayV6 = out.Xray
-	out.Hash = snap.HashFor(fam)
+	out.Hash = snap.HashForServer(s)
 	out.HashV6 = out.Hash
 	out.Inbounds = nil
 	for _, t := range snap.Inbounds {
-		if forFamily(t, fam) && forProfile(t, s.Profile) && (certOK || !NeedsCert(t)) {
+		if inboundMatchesServer(t, s) && forFamily(t, fam) && forProfile(t, s.Profile) && (certOK || !NeedsCert(t)) {
 			// Let's Encrypt validates (and renews) an IP certificate on
 			// port 80; an inbound there would end the renewals.
 			if t.Port == AcmePort && wantsIPCert(s) {
@@ -313,11 +331,16 @@ func BumpTemplate(db *gorm.DB) (*Snapshot, error) {
 	}
 	gone := []string{models.ServerDeleted, models.ServerDeleting}
 	db.Model(&models.Server{}).
-		Where("applied_hash <> '' AND applied_hash <> ? AND COALESCE(ip_family, 'v4') <> ? AND status NOT IN ?", snap.Hash, models.FamilyV6, gone).
+		Where("aws_identity = '' AND applied_hash <> '' AND applied_hash <> ? AND COALESCE(ip_family, 'v4') <> ? AND status NOT IN ?", snap.Hash, models.FamilyV6, gone).
 		Update("sync_status", models.SyncDrift)
 	db.Model(&models.Server{}).
-		Where("applied_hash <> '' AND applied_hash <> ? AND ip_family = ? AND status NOT IN ?", snap.HashV6, models.FamilyV6, gone).
+		Where("aws_identity = '' AND applied_hash <> '' AND applied_hash <> ? AND ip_family = ? AND status NOT IN ?", snap.HashV6, models.FamilyV6, gone).
 		Update("sync_status", models.SyncDrift)
+	if err := db.Model(&models.Server{}).
+		Where("aws_identity <> '' AND applied_hash <> '' AND applied_hash <> ? AND status NOT IN ?", snap.HashAWS, gone).
+		Update("sync_status", models.SyncDrift).Error; err != nil {
+		return nil, err
+	}
 	return snap, nil
 }
 

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Checkbox, Col, Flex, Grid, Input, Row, Segmented, Select, Skeleton, Table, Tag, Typography } from 'antd'
-import { CloseCircleOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
+import { ApiOutlined, CloseCircleOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { useLocations, useServers, useSettings } from '../api/hooks'
 import { TrafficBar } from '../components/TrafficBar'
 import type { Server } from '../api/types'
@@ -12,6 +12,7 @@ import { HostBadge } from '../components/HostBadge'
 import { CheckBadge, IPAge, ServerCard } from '../components/ServerCard'
 import { ServerActions } from '../components/ServerActions'
 import { BulkServerActions } from '../components/BulkServerActions'
+import { AttachAWSModal } from '../components/AttachAWSModal'
 import { NewServerModal } from '../components/NewServerModal'
 import { EmptyState } from '../components/EmptyState'
 import { useOpenJob } from '../components/JobViewer'
@@ -25,9 +26,10 @@ const filters = [
   { label: 'فعال', value: 'active' },
   { label: 'فیلتر', value: 'filtered' },
   { label: 'در حال انجام', value: 'busy' },
+  { label: 'خاموش', value: 'stopped' },
   { label: 'خطا', value: 'error' },
 ]
-const busy = new Set(['creating', 'checking', 'installing', 'configuring', 'rotating', 'deleting'])
+const busy = new Set(['creating', 'checking', 'installing', 'configuring', 'rotating', 'deleting', 'starting', 'stopping'])
 
 const onlineOptions = [
   { value: 'has', label: 'دارای کاربر آنلاین' },
@@ -74,6 +76,7 @@ export function Servers() {
   const [params, setParams] = useSearchParams()
   const [q, setQ] = useState('')
   const [newOpen, setNewOpen] = useState(false)
+  const [attachOpen, setAttachOpen] = useState(false)
   const nav = useNavigate()
   const openJob = useOpenJob()
   const mobile = !Grid.useBreakpoint().md
@@ -120,7 +123,7 @@ export function Servers() {
 
   const list = useMemo(() => {
     const out = (data ?? []).filter((s) => {
-    if (status === 'busy' ? !busy.has(s.status) : status && s.status !== status) return false
+    if (status === 'busy' ? !busy.has(s.status) : status && s.status !== status && !(status === 'error' && s.status === 'aws_recovery')) return false
     if (providers.length && !providers.includes(String(s.provider_account_id))) return false
     if (countries.length && !countries.includes(s.country ?? '')) return false
     if (online && !onlineMatch[online]?.(s.online_count)) return false
@@ -154,7 +157,10 @@ export function Servers() {
       <PageHeader
         title="سرورها"
         subtitle={data ? (filtered ? `${list.length} از ${data.length} سرور` : `${data.length} سرور`) : undefined}
-        extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setNewOpen(true)}>سرور جدید</Button>}
+        extra={<Flex gap={8} wrap>
+          <Button icon={<ApiOutlined />} onClick={() => setAttachOpen(true)}>اتصال سرور AWS</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewOpen(true)}>سرور جدید</Button>
+        </Flex>}
       />
       <Flex gap={8} wrap style={{ marginBottom: 12 }}>
         <Segmented options={filters} value={status} onChange={(v) => setParam('status', v ? String(v) : null)} />
@@ -234,6 +240,7 @@ export function Servers() {
           ]}
         />
       )}
+      <AttachAWSModal open={attachOpen} onClose={() => setAttachOpen(false)} onAttached={(s) => nav(`/servers/${s.id}`)} />
       <NewServerModal open={newOpen} onClose={() => setNewOpen(false)} onJob={(j) => openJob(j.id)} />
     </>
   )

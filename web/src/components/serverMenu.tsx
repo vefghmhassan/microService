@@ -3,6 +3,7 @@ import {
   ApartmentOutlined, ClockCircleOutlined, CloseCircleOutlined, CloudOutlined, CloudUploadOutlined, DeleteOutlined, DisconnectOutlined,
   RadarChartOutlined, RetweetOutlined, SafetyCertificateOutlined, SyncOutlined, ToolOutlined,
 } from '@ant-design/icons'
+import { awsPanelAvailable, isAWSServer } from '../lib/aws'
 import type { Server } from '../api/types'
 
 /**
@@ -35,11 +36,11 @@ export const menuActions: MenuAction[] = [
   { key: 'sync', icon: <SyncOutlined />, label: () => 'اعمال تمپلیت', show: () => true, ok: installed },
   { key: 'upload', icon: <CloudUploadOutlined />, label: () => 'بارگذاری در vpn-pannel', show: () => true, ok: installed },
   {
-    key: 'install', icon: <ToolOutlined />, label: () => 'نصب مجدد 3x-ui و تمپلیت', show: () => true,
+    key: 'install', icon: <ToolOutlined />, label: () => 'نصب مجدد 3x-ui و تمپلیت', show: (s) => !isAWSServer(s),
     confirm: { title: (w) => `3x-ui روی ${w} دوباره نصب شود؟`, content: () => 'تنظیمات پنل حفظ می‌شود و تمپلیت مشترک دوباره اعمال می‌گردد.', okText: 'نصب' },
   },
   {
-    key: 'replace', icon: <RetweetOutlined />, label: () => 'جایگزینی با سرور جدید', show: () => true, ok: (s) => !s.replacing_at, buys: true,
+    key: 'replace', icon: <RetweetOutlined />, label: () => 'جایگزینی با سرور جدید', show: (s) => !isAWSServer(s), ok: (s) => !s.replacing_at, buys: true,
     confirm: {
       title: (w) => `${w} با سرور جدید جایگزین شود؟`, okText: 'جایگزینی',
       content: () => 'سرور جدید (اول در همین لوکیشن، بعد طبق اولویت لوکیشن‌ها) ساخته و چک می‌شود، کانفیگ‌ها در vpn-pannel به آن منتقل می‌شوند و سرور قبلی حذف می‌شود.',
@@ -63,19 +64,19 @@ export const menuActions: MenuAction[] = [
       content: () => 'کانفیگ‌ها از همه پنل‌های مقصد (vpn-pannel) و کانفیگ‌های هوشمند پاک می‌شود. خود سرور حذف نمی‌شود و بعداً با «بارگذاری در vpn-pannel» می‌توان دوباره فرستاد.',
     },
   },
-  { key: 'cancel-delete', icon: <CloseCircleOutlined />, label: () => 'لغو حذف زمان‌بندی‌شده', show: (s) => !!s.delete_at },
+  { key: 'cancel-delete', icon: <CloseCircleOutlined />, label: () => 'لغو حذف زمان‌بندی‌شده', show: (s) => !isAWSServer(s) && !!s.delete_at },
   {
-    key: 'schedule-delete', icon: <ClockCircleOutlined />, label: (_, d) => `حذف از پنل‌ها و حذف سرور بعد از ${d}`, show: (s) => !s.delete_at, danger: true,
+    key: 'schedule-delete', icon: <ClockCircleOutlined />, label: (_, d) => `حذف از پنل‌ها و حذف سرور بعد از ${d}`, show: (s) => !isAWSServer(s) && !s.delete_at, danger: true,
     confirm: {
       title: (w) => `${w} حذف شود؟`, okText: 'حذف',
       content: (d) => `کانفیگ‌ها همین الان از همه پنل‌های مقصد و کانفیگ‌های هوشمند پاک می‌شود و ${d} بعد خود سرور به‌طور کامل حذف می‌شود. تا قبل از آن می‌توانید حذف را لغو کنید.`,
     },
   },
   {
-    key: 'delete', icon: <DeleteOutlined />, label: () => 'حذف سرور', show: () => true, danger: true,
+    key: 'delete', icon: <DeleteOutlined />, label: () => 'حذف سرور', show: (s) => !isAWSServer(s), danger: true,
     confirm: { title: (w) => `${w} حذف شود؟`, content: () => 'سرور در ارائه‌دهنده حذف و کانفیگ‌های آن در vpn-pannel غیرفعال می‌شوند.', okText: 'حذف' },
   },
 ]
 
 /** Whether action a can run on s right now. */
-export const canRun = (a: MenuAction, s: Server) => s.status !== 'deleted' && a.show(s) && (a.ok?.(s) ?? true)
+export const canRun = (a: MenuAction, s: Server) => s.status !== 'deleted' && awsPanelAvailable(s) && a.show(s) && (a.ok?.(s) ?? true)

@@ -105,6 +105,7 @@ func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
 	}
 	acc.DefaultRegion, acc.DefaultPlan, acc.DefaultImage = in.DefaultRegion, in.DefaultPlan, in.DefaultImage
 	acc.Country = strings.ToUpper(strings.TrimSpace(in.Country))
+
 	if in.Enabled != nil {
 		acc.Enabled = *in.Enabled
 	}
@@ -113,7 +114,7 @@ func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
 	creds := map[string]string{}
 	_ = json.Unmarshal([]byte(acc.Credentials), &creds)
 	for k, v := range in.Credentials {
-		if v == settings.Mask || (v == "" && creds[k] != "") {
+		if v == settings.Mask || (v == "" && creds[k] != "" && !(providers.IsAWS(acc.Type) && k == "session_token")) {
 			continue
 		}
 		creds[k] = strings.TrimSpace(v)
@@ -138,7 +139,14 @@ func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
 			return errJSON(c, fiber.StatusBadRequest, "اعتبارسنجی API ناموفق بود: "+err.Error())
 		}
 	}
-	if err := a.DB.Save(acc).Error; err != nil {
+	if providers.IsAWS(acc.Type) && acc.ID != 0 {
+		if err := a.Orch.UpdateAWSAccount(acc); err != nil {
+			if errors.Is(err, orchestrator.ErrAWSPurgePending) {
+				return errJSON(c, fiber.StatusConflict, err.Error())
+			}
+			return err
+		}
+	} else if err := a.DB.Save(acc).Error; err != nil {
 		return err
 	}
 	return c.JSON(a.view(acc))
@@ -160,6 +168,19 @@ func (a *App) DeleteProvider(c *fiber.Ctx) error {
 	acc, err := a.account(c)
 	if err != nil {
 		return err
+	}
+	if providers.IsAWS(acc.Type) {
+		var in struct {
+			Confirm string `json:"confirm"`
+		}
+		if err := c.BodyParser(&in); err != nil {
+			return errJSON(c, fiber.StatusBadRequest, "AWS account confirmation is required")
+		}
+		j, err := a.Orch.QueueAWSPurge(acc, in.Confirm, source(c))
+		if err != nil {
+			return errJSON(c, fiber.StatusConflict, err.Error())
+		}
+		return c.Status(fiber.StatusAccepted).JSON([]*models.Job{j})
 	}
 	// Disabled at once so placement stops using it; the job then removes
 	// every server it built (provider, DNS, vpn-pannel) and the account.

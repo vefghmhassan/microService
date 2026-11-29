@@ -3,8 +3,10 @@ import { Alert, Button, Card, Col, Flex, Form, Input, Modal, Row, Select, Skelet
 import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { del, keys, post, put, useAction, useMeta, usePlans, useProviderBilling, useProviderTypes, useProviders, useRegions } from '../api/hooks'
-import { get } from '../api/client'
-import type { ProviderAccount, ProviderBilling } from '../api/types'
+import { api, get } from '../api/client'
+import type { Job, ProviderAccount, ProviderBilling } from '../api/types'
+import { isAWSProvider } from '../lib/aws'
+import { useOpenJob } from '../components/JobViewer'
 import { CostBar } from '../components/CostBar'
 import { PageHeader } from '../components/PageHeader'
 import { ConfirmButton } from '../components/ConfirmButton'
@@ -50,6 +52,14 @@ export function Providers() {
   const { data, isLoading } = useProviders()
   const meta = useMeta()
   const [editing, setEditing] = useState<ProviderAccount | 'new' | null>(null)
+  const [purging, setPurging] = useState<ProviderAccount | null>(null)
+  const [confirmation, setConfirmation] = useState('')
+  const openJob = useOpenJob()
+  const purgeAWS = useAction(({ id, name }: { id: number; name: string }) =>
+    api<Job[]>(`/providers/${id}`, { method: 'DELETE', body: { confirm: name } }), {
+    success: 'حذف حساب AWS در صف قرار گرفت', invalidate: [keys.providers, keys.servers],
+    onSuccess: (jobs) => { setPurging(null); if (jobs[0]) openJob(jobs[0].id) },
+  })
   const test = useAction((id: number) => post(`/providers/${id}/test`), { success: 'اتصال برقرار است' })
   const remove = useAction((id: number) => del(`/providers/${id}`), { success: 'حذف در صف قرار گرفت', invalidate: [keys.providers] })
 
@@ -77,7 +87,9 @@ export function Providers() {
                 actions={[
                   <Button key="t" type="text" size="small" loading={test.isPending && test.variables === a.id} onClick={() => test.mutate(a.id)}>تست</Button>,
                   <Button key="e" type="text" size="small" icon={<EditOutlined />} onClick={() => setEditing(a)}>ویرایش</Button>,
-                  <ConfirmButton key="d" type="text" size="small" danger icon={<DeleteOutlined />} confirm={a.server_count ? `این حساب و ${a.server_count} سرورش (از ارائه‌دهنده، DNS و پنل‌های مقصد) حذف شوند؟` : 'این حساب حذف شود؟'} onConfirm={() => remove.mutate(a.id)}>حذف</ConfirmButton>,
+                  isAWSProvider(a.type)
+                    ? <Button key="d" size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => { setConfirmation(''); setPurging(a) }}>حذف</Button>
+                    : <ConfirmButton key="d" type="text" size="small" danger icon={<DeleteOutlined />} confirm={a.server_count ? `این حساب و ${a.server_count} سرورش (از ارائه‌دهنده، DNS و پنل‌های مقصد) حذف شوند؟` : 'این حساب حذف شود؟'} onConfirm={() => remove.mutate(a.id)}>حذف</ConfirmButton>,
                 ]}
               >
                 <Flex vertical gap={6}>
@@ -85,13 +97,24 @@ export function Providers() {
                   <span><Typography.Text type="secondary">پیش‌فرض: </Typography.Text><span dir="ltr">{a.default_region || '—'} / {a.default_plan || '—'}</span></span>
                   <span><Typography.Text type="secondary">تعویض IP: </Typography.Text>{rotateMethod[a.capabilities?.rotate_method] ?? '—'}</span>
                   <span><Typography.Text type="secondary">سرورها: </Typography.Text>{a.server_count}</span>
-                  <ProviderCost id={a.id} />
+                  {!isAWSProvider(a.type) && <ProviderCost id={a.id} />}
                 </Flex>
               </Card>
             </Col>
           ))}
         </Row>
       )}
+      <Modal open={!!purging} title="حذف حساب و Instanceهای متصل AWS" okText="حذف حساب و سرورها" cancelText="انصراف"
+        onCancel={() => setPurging(null)} confirmLoading={purgeAWS.isPending}
+        okButtonProps={{ danger: true, disabled: !purging || confirmation !== purging.name }}
+        onOk={() => purging && purgeAWS.mutate({ id: purging.id, name: confirmation })}>
+        <Alert type="warning" showIcon title="این عملیات Instanceهای ثبت‌شده برای این حساب را در AWS حذف می‌کند." />
+        <Form layout="vertical" style={{ marginTop: 16 }}>
+          <Form.Item label={`برای تأیید، نام دقیق حساب «${purging?.name ?? ''}» را وارد کنید`}>
+            <Input value={confirmation} onChange={(e) => setConfirmation(e.target.value)} autoComplete="off" />
+          </Form.Item>
+        </Form>
+      </Modal>
       <ProviderModal account={editing} onClose={() => setEditing(null)} />
     </>
   )
@@ -116,8 +139,9 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
   const type = Form.useWatch('type', form)
   const region = Form.useWatch('default_region', form)
   const desc = types.data?.find((t) => t.type === type)
-  const regions = useRegions(existing?.id)
-  const plans = usePlans(existing?.id, region)
+  const aws = isAWSProvider(type)
+  const regions = useRegions(aws ? undefined : existing?.id)
+  const plans = usePlans(aws ? undefined : existing?.id, region)
 
   useEffect(() => {
     if (!account) return
@@ -154,11 +178,12 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
         </Form.Item>
         {desc?.fields.map((f) => (
           <Form.Item key={f.key} name={['credentials', f.key]} label={f.label} tooltip={f.hint}
-            rules={[{ required: isNew, message: `${f.label} لازم است` }]}>
+            rules={[{ required: isNew && !f.optional, message: `${f.label} لازم است` }]}>
             {f.secret ? <Input.Password dir="ltr" autoComplete="off" placeholder={existing ? 'بدون تغییر' : ''} /> : <Input dir="ltr" />}
           </Form.Item>
         ))}
         <Row gutter={12}>
+          {!aws && <>
           <Col xs={24} sm={12}>
             <Form.Item name="default_region" label="منطقه پیش‌فرض">
               {existing ? (
@@ -180,6 +205,7 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
               <Input dir="ltr" placeholder={desc?.capabilities.default_image} />
             </Form.Item>
           </Col>
+          </>}
           <Col xs={24} sm={12}>
             <Form.Item name="country" label="کد کشور">
               <Input dir="ltr" maxLength={2} placeholder="DE" />

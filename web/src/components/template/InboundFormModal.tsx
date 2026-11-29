@@ -6,7 +6,7 @@ import {
 import { DeleteOutlined, EditOutlined, KeyOutlined, PlusOutlined, ReloadOutlined, UsergroupAddOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { get, keys, post, put, useAction } from '../../api/hooks'
-import type { InboundTemplate, Job, TemplateFamily } from '../../api/types'
+import type { InboundScope, InboundTemplate, Job, TemplateFamily } from '../../api/types'
 import { useOpenJob } from '../JobViewer'
 import { JsonEditor } from '../JsonEditor'
 import {
@@ -87,13 +87,14 @@ function fromTemplate(t: Partial<InboundTemplate> | null, family: TemplateFamily
  * dialog does: tabs for basics, protocol, transport, security, sniffing and
  * clients, with an advanced JSON tab only for the rare field not covered.
  */
-export function InboundFormModal({ value, initial, servers, family = 'both', addon, onClose }: {
+export function InboundFormModal({ value, initial, servers, family = 'both', scope, addon, onClose }: {
   value: InboundTemplate | 'new' | null
   /** initial fills a new inbound (a CDN preset) instead of the blank default. */
   initial?: Partial<InboundTemplate>
   servers?: ScanServers
   /** family is what a new inbound is for (the Templates page's IPv4/IPv6 view). */
   family?: TemplateFamily
+  scope?: InboundScope
   /** addon makes this an inbound of that CDN add-on instead of the shared template. */
   addon?: { id: number }
   onClose: () => void
@@ -121,7 +122,7 @@ export function InboundFormModal({ value, initial, servers, family = 'both', add
       remark: m.remark.trim(), protocol: m.protocol, port: m.port, enabled: m.enabled, upload: m.upload, upload_json: m.upload && m.uploadJSON, cdn: m.cdn, family: m.family, sync: m.sync,
       client_count: 0,
       settings: JSON.stringify(m.settings), stream_settings: JSON.stringify(m.stream), sniffing: JSON.stringify(m.sniffing),
-      ...(addon ? {} : { profiles: m.profiles }),
+      ...(addon ? {} : { profiles: m.profiles, scope: existing?.scope ?? scope }),
       ...(addon ? { route: m.route, fragment: m.upload && m.uploadJSON && m.fragment, clean_ips: m.route === 'cdn' && m.cleanIPs } : {}),
     }
     if (existing) return put<{ job?: Job }>(`/template/inbounds/${existing.id}`, body)

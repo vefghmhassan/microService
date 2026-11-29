@@ -25,6 +25,7 @@ import (
 	"microserver/internal/models"
 	"microserver/internal/services/linkgen"
 	"microserver/internal/services/orchestrator"
+	"microserver/internal/services/providers"
 	"microserver/internal/services/settings"
 )
 
@@ -173,6 +174,12 @@ func (m *Manager) NotifyServer(s *models.Server, text string) {
 		{{Text: "🔄 تعویض IP", CallbackData: fmt.Sprintf("rot:%d", s.ID)}, {Text: "♻️ جایگزینی سرور", CallbackData: fmt.Sprintf("rpl:%d", s.ID)}},
 		{{Text: "🗑 حذف", CallbackData: fmt.Sprintf("del:%d", s.ID)}, {Text: "🖥 جزئیات", CallbackData: fmt.Sprintf("srv:%d", s.ID)}},
 	}}
+	if s.IsAWS() {
+		kb.InlineKeyboard = [][]tgm.InlineKeyboardButton{{
+			{Text: "🔄 تعویض IP", CallbackData: fmt.Sprintf("rot:%d", s.ID)},
+			{Text: "🖥 جزئیات", CallbackData: fmt.Sprintf("srv:%d", s.ID)},
+		}}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, id := range chats {
@@ -354,9 +361,9 @@ func (m *Manager) cmdStatus(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 
 func (m *Manager) cmdNew(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 	var accs []models.ProviderAccount
-	m.DB.Where("enabled = ? AND default_region <> '' AND default_plan <> ''", true).Find(&accs)
+	m.DB.Where("enabled = ? AND default_region <> '' AND default_plan <> '' AND type NOT IN ?", true, []string{"aws_ec2", "aws_lightsail"}).Find(&accs)
 	var locs int64
-	m.DB.Model(&models.Location{}).Where("enabled = ?", true).Count(&locs)
+	m.DB.Model(&models.Location{}).Where("enabled = ? AND provider_account_id NOT IN (?)", true, m.DB.Model(&models.ProviderAccount{}).Select("id").Where("type IN ?", []string{"aws_ec2", "aws_lightsail"})).Count(&locs)
 	if len(accs) == 0 && locs == 0 {
 		m.send(ctx, b, u.Message.Chat.ID, "نه لوکیشنی تعریف شده و نه حسابی با منطقه و پلن پیش‌فرض. از پنل تنظیم کنید.", nil)
 		return
@@ -414,6 +421,13 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 		m.send(ctx, b, chat, done, nil)
 	}
 
+	if action == "del" || action == "rpl" {
+		var s models.Server
+		if m.DB.First(&s, id).Error == nil && s.IsAWS() {
+			m.send(ctx, b, chat, "حذف سرورهای AWS فقط از بخش حذف حساب ارائه‌دهنده ممکن است.", nil)
+			return
+		}
+	}
 	switch action {
 	case "srv":
 		m.showServer(ctx, b, chat, id)
@@ -423,6 +437,15 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 			{Text: "انصراف", CallbackData: fmt.Sprintf("srv:%d", id)},
 		}})
 	case "rotok":
+		var s models.Server
+		if m.Orch != nil && m.DB.First(&s, id).Error == nil && s.IsAWS() {
+			if _, err := m.Orch.QueueAWSPower(&s, "rotate", "telegram"); err != nil {
+				m.send(ctx, b, chat, "خطا: "+html.EscapeString(err.Error()), nil)
+				return
+			}
+			m.send(ctx, b, chat, "🔄 تعویض IP سرور AWS در صف قرار گرفت.", nil)
+			return
+		}
 		enqueue(orchestrator.KindRotate, orchestrator.RotateParams{Reason: "telegram"}, "🔄 تعویض IP در صف قرار گرفت؛ نتیجه را خبر می‌دهم.")
 	case "chk":
 		enqueue(orchestrator.KindCheck, struct{}{}, "📡 چک از ایران در صف قرار گرفت.")
@@ -466,7 +489,7 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 		m.send(ctx, b, chat, "🗑 حذف در صف قرار گرفت.", nil)
 	case "new":
 		var a models.ProviderAccount
-		if m.DB.First(&a, id).Error != nil {
+		if m.DB.First(&a, id).Error != nil || providers.IsAWS(a.Type) {
 			return
 		}
 		m.send(ctx, b, chat, fmt.Sprintf("ساخت سرور روی %s در %s با پلن %s؟\nکانفیگ‌ها روی IPv4 باشند یا IPv6؟", html.EscapeString(a.Name), a.DefaultRegion, a.DefaultPlan),
@@ -524,17 +547,28 @@ func (m *Manager) showServer(ctx context.Context, b *tg.Bot, chat int64, id uint
 	text := fmt.Sprintf("<b>%s</b>\nوضعیت: %s %s\nIP: <code>%s</code>%s\nارائه‌دهنده: %s · %s\n3x-ui: %s · xray: %s\nهمگام‌سازی: %s\nآخرین چک: %s\nتعداد تعویض IP: %d\n📈 ترافیک: %s · 👥 آنلاین: %d",
 		html.EscapeString(s.Name), statusIcon(s.Status), statusFa(s.Status), s.PublicIP(), ipv4Note(&s), html.EscapeString(prov), s.Region,
 		orDash(s.PanelVersion), orDash(s.XrayVersion), orDash(s.SyncStatus), check, s.RotateCount, traffic, s.OnlineCount)
-	m.send(ctx, b, chat, text, [][]tgm.InlineKeyboardButton{
+	buttons := [][]tgm.InlineKeyboardButton{
 		{{Text: "🔄 تعویض IP", CallbackData: fmt.Sprintf("rot:%d", id)}, {Text: "📡 چک ایران", CallbackData: fmt.Sprintf("chk:%d", id)}},
 		{{Text: "🔁 همگام‌سازی", CallbackData: fmt.Sprintf("syn:%d", id)}, {Text: "🔗 لینک‌ها", CallbackData: fmt.Sprintf("lnk:%d", id)}},
 		{{Text: "📷 QR کانفیگ‌ها", CallbackData: fmt.Sprintf("qr:%d", id)}, {Text: "⬆️ بارگذاری", CallbackData: fmt.Sprintf("upl:%d", id)}},
 		{{Text: "♻️ جایگزینی سرور", CallbackData: fmt.Sprintf("rpl:%d", id)}, {Text: "🗑 حذف", CallbackData: fmt.Sprintf("del:%d", id)}},
-	})
+	}
+	if s.IsAWS() {
+		buttons = buttons[:len(buttons)-1]
+		if s.Status != models.ServerActive && s.Status != models.ServerFiltered {
+			buttons = nil
+		}
+	}
+	m.send(ctx, b, chat, text, buttons)
 }
 
 func (m *Manager) sendLinks(ctx context.Context, b *tg.Bot, chat int64, id uint) {
 	var s models.Server
 	if m.DB.First(&s, id).Error != nil {
+		return
+	}
+	if s.IsAWS() && (s.AppliedHash == "" || (s.Status != models.ServerActive && s.Status != models.ServerFiltered)) {
+		m.send(ctx, b, chat, "کانفیگ‌های این سرور AWS فعلاً در دسترس نیستند.", nil)
 		return
 	}
 	snap, err := orchestrator.LoadSnapshot(m.DB)
@@ -574,6 +608,10 @@ func (m *Manager) sendLinks(ctx context.Context, b *tg.Bot, chat int64, id uint)
 func (m *Manager) sendQRs(ctx context.Context, b *tg.Bot, chat int64, id uint) {
 	var s models.Server
 	if m.DB.First(&s, id).Error != nil {
+		return
+	}
+	if s.IsAWS() && (s.AppliedHash == "" || (s.Status != models.ServerActive && s.Status != models.ServerFiltered)) {
+		m.send(ctx, b, chat, "کانفیگ‌های این سرور AWS فعلاً در دسترس نیستند.", nil)
 		return
 	}
 	snap, err := orchestrator.LoadSnapshot(m.DB)
@@ -643,7 +681,7 @@ func statusFa(s string) string {
 
 func kindFa(k string) string {
 	if v, ok := map[string]string{
-		orchestrator.KindProvision: "ساخت سرور", orchestrator.KindRotate: "تعویض IP", orchestrator.KindCheck: "چک",
+		orchestrator.KindAWSPower: "عملیات AWS", orchestrator.KindProvision: "ساخت سرور", orchestrator.KindRotate: "تعویض IP", orchestrator.KindCheck: "چک",
 		orchestrator.KindInstall: "نصب", orchestrator.KindSync: "همگام‌سازی", orchestrator.KindUpload: "بارگذاری",
 		orchestrator.KindDelete: "حذف", orchestrator.KindXrayVersion: "تغییر هسته", orchestrator.KindPanelVersion: "تغییر نسخه پنل",
 		orchestrator.KindProvisionAuto: "ساخت خودکار", orchestrator.KindPurgeProvider: "حذف حساب ارائه‌دهنده",

@@ -30,6 +30,7 @@ import (
 	"microserver/internal/services/backup"
 	"microserver/internal/services/certs"
 	"microserver/internal/services/cleanip"
+	"microserver/internal/services/connectionquality"
 	"microserver/internal/services/geoip"
 	"microserver/internal/services/orchestrator"
 	"microserver/internal/services/secret"
@@ -126,6 +127,7 @@ func main() {
 	go scheduleCleanIPs(ctx, db, st)
 	go scheduleDeletes(ctx, orch)
 	go orch.RunIPPrune(ctx)
+	go pruneConnectionQuality(ctx, db)
 
 	app := fiber.New(fiber.Config{
 		AppName:      "microServer",
@@ -373,4 +375,20 @@ func errorHandler(c *fiber.Ctx, err error) error {
 		log.Printf("%s %s: %v", c.Method(), c.Path(), err)
 	}
 	return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+}
+
+func pruneConnectionQuality(ctx context.Context, db *gorm.DB) {
+	store := connectionquality.Store{DB: db}
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
+	for {
+		if err := store.Prune(time.Now().UTC()); err != nil {
+			log.Printf("prune connection quality: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }

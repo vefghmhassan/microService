@@ -11,9 +11,10 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"microserver/internal/models"
-	"microserver/internal/services/settings"
 	"microserver/internal/services/cleanip"
 	"microserver/internal/services/orchestrator"
+	"microserver/internal/services/providers"
+	"microserver/internal/services/settings"
 )
 
 func (a *App) server(c *fiber.Ctx) (*models.Server, error) {
@@ -69,6 +70,9 @@ func (a *App) CreateServer(c *fiber.Ctx) error {
 	if !acc.Enabled {
 		return errJSON(c, fiber.StatusBadRequest, "این حساب غیرفعال است")
 	}
+	if providers.IsAWS(acc.Type) {
+		return errJSON(c, fiber.StatusBadRequest, providers.ErrAWSAttachOnly.Error())
+	}
 	count := c.QueryInt("count", 1)
 	if count < 1 || count > 10 {
 		return errJSON(c, fiber.StatusBadRequest, "count must be 1-10")
@@ -97,6 +101,23 @@ func (a *App) ServerAction(kind string) fiber.Handler {
 		}
 		if s.Status == models.ServerDeleted {
 			return errJSON(c, fiber.StatusConflict, "server is deleted")
+		}
+		if s.IsAWS() {
+			switch kind {
+			case orchestrator.KindRotate:
+				j, err := a.Orch.QueueAWSPower(s, "rotate", source(c))
+				if err != nil {
+					return errJSON(c, fiber.StatusConflict, err.Error())
+				}
+				return c.Status(fiber.StatusAccepted).JSON(j)
+			case orchestrator.KindDelete:
+				return errJSON(c, fiber.StatusConflict, orchestrator.ErrAWSDeleteProtected.Error())
+			case orchestrator.KindInstall, orchestrator.KindPanelVersion:
+				return errJSON(c, fiber.StatusConflict, providers.ErrAWSAttachOnly.Error())
+			}
+			if s.Status != models.ServerActive && s.Status != models.ServerFiltered {
+				return errJSON(c, fiber.StatusConflict, "AWS panel is suspended")
+			}
 		}
 		if kind == orchestrator.KindDelete {
 			j, err := a.Orch.DeleteServer(s.ID, source(c))
@@ -166,6 +187,12 @@ func (a *App) ServerLinks(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() && (s.Status != models.ServerActive && s.Status != models.ServerFiltered) {
+		return errJSON(c, fiber.StatusConflict, "AWS panel is suspended")
+	}
+	if s.IsAWS() && s.AppliedHash == "" {
+		return c.JSON(fiber.Map{"links": []string{}, "warning": "ابتدا تمپلت AWS روی سرور اعمال شود"})
+	}
 	snap, err := orchestrator.LoadSnapshot(a.DB)
 	if err != nil {
 		return err
@@ -186,6 +213,9 @@ func (a *App) TestServerConfigs(c *fiber.Ctx) error {
 	s, err := a.server(c)
 	if err != nil {
 		return err
+	}
+	if s.IsAWS() && (s.Status != models.ServerActive && s.Status != models.ServerFiltered) {
+		return errJSON(c, fiber.StatusConflict, "AWS panel is suspended")
 	}
 	if s.XUIPort == 0 {
 		return errJSON(c, fiber.StatusBadRequest, "3x-ui روی این سرور نصب نیست")
@@ -230,6 +260,9 @@ func (a *App) ServerLive(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() && (s.Status != models.ServerActive && s.Status != models.ServerFiltered) {
+		return errJSON(c, fiber.StatusConflict, "AWS panel is suspended")
+	}
 	if s.XUIPort == 0 || s.IPv4 == "" {
 		return errJSON(c, fiber.StatusConflict, "3x-ui is not installed")
 	}
@@ -259,6 +292,9 @@ func (a *App) ServerPanelAccess(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() && (s.Status != models.ServerActive && s.Status != models.ServerFiltered) {
+		return errJSON(c, fiber.StatusConflict, "AWS panel is suspended")
+	}
 	out := fiber.Map{
 		"username": s.XUIUsername, "password": string(s.XUIPassword),
 		"port": s.XUIPort, "base_path": s.XUIBasePath, "public": s.XUIPublic,
@@ -266,8 +302,12 @@ func (a *App) ServerPanelAccess(c *fiber.Ctx) error {
 	if s.XUIPublic {
 		out["url"] = orchestrator.PanelURL(s)
 	} else {
-		out["tunnel"] = "ssh -i data/id_ed25519 -L 2053:127.0.0.1:" + strconv.Itoa(s.XUIPort) + " root@" + s.IPv4
-		out["url"] = "http://127.0.0.1:2053/" + strings.Trim(s.XUIBasePath, "/") + "/"
+		user, keyFile, scheme := "root", "data/id_ed25519", "http"
+		if s.IsAWS() {
+			user, keyFile, scheme = s.SSHUser, "/path/to/your-aws-key.pem", s.XUIScheme
+		}
+		out["tunnel"] = "ssh -i " + keyFile + " -L 2053:127.0.0.1:" + strconv.Itoa(s.XUIPort) + " " + user + "@" + s.IPv4
+		out["url"] = scheme + "://127.0.0.1:2053/" + strings.Trim(s.XUIBasePath, "/") + "/"
 	}
 	return c.JSON(out)
 }
@@ -397,6 +437,9 @@ func (a *App) ScheduleDelete(c *fiber.Ctx) error {
 	}
 	if s.Status == models.ServerDeleted || s.Status == models.ServerDeleting {
 		return errJSON(c, fiber.StatusConflict, "server is deleted")
+	}
+	if s.IsAWS() {
+		return errJSON(c, fiber.StatusConflict, orchestrator.ErrAWSDeleteProtected.Error())
 	}
 	if s.DeleteAt != nil {
 		return errJSON(c, fiber.StatusConflict, "a deletion is already scheduled")

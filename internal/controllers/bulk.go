@@ -30,6 +30,19 @@ var jobActions = map[string]string{
 // serverOp runs one server-menu action on s. Actions with no job (cancel a
 // scheduled delete) return a nil job.
 func (a *App) serverOp(s *models.Server, action string, params map[string]any, src string) (*models.Job, error) {
+	if s.IsAWS() {
+		switch action {
+		case "delete", "replace", "schedule-delete":
+			return nil, errServerState(orchestrator.ErrAWSDeleteProtected.Error())
+		case "rotate":
+			return a.Orch.QueueAWSPower(s, "rotate", src)
+		case "install":
+			return nil, errServerState("AWS uses the existing 3x-ui installation")
+		}
+		if s.Status != models.ServerActive && s.Status != models.ServerFiltered {
+			return nil, errServerState("AWS panel is suspended")
+		}
+	}
 	gone := s.Status == models.ServerDeleted || s.Status == models.ServerDeleting
 	switch action {
 	case "delete":

@@ -17,9 +17,11 @@ import { CopyText } from '../components/CopyText'
 import { HostBadge } from '../components/HostBadge'
 import { ServerActions } from '../components/ServerActions'
 import { ProbeTable } from '../components/ProbeTable'
+import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
 import { CheckBadge, IPAge } from '../components/ServerCard'
 import { useOpenJob } from '../components/JobViewer'
 import { jobKind, jobStatus, rotateMethod, serverStatus, syncStatus, verdict } from '../lib/labels'
+import { awsPanelAvailable, isAWSServer } from '../lib/aws'
 import { bytes, flagEmoji, fmtDate, ipSince, timeAgo } from '../lib/format'
 import { linkRemark } from '../lib/outbound'
 import { ServerIP } from '../components/ServerIP'
@@ -42,15 +44,16 @@ export function ServerDetail() {
         subtitle={<Space wrap><StatusTag map={serverStatus} value={s.status} /><ServerMarks server={s} /><ServerIP server={s} showV4 /><IPAge server={s} /><CheckBadge server={s} /></Space>}
         extra={<ServerActions server={s} onJob={(j) => openJob(j.id)} />}
       />
-      {s.last_error && s.status === 'error' && <Alert type="error" showIcon title="خطای آخرین عملیات" description={s.last_error} style={{ marginBottom: 16 }} />}
+      {s.last_error && ['error', 'aws_recovery'].includes(s.status) && <Alert type="error" showIcon title="خطای آخرین عملیات" description={s.last_error} style={{ marginBottom: 16 }} />}
       <Tabs
         activeKey={tab}
         onChange={setTab}
         items={[
           { key: 'usage', label: 'اینباندها و مصرف', children: <Usage id={id} installed={installed} /> },
-          { key: 'overview', label: 'نمای کلی', children: <Overview id={id} installed={installed} /> },
+          { key: 'connection-quality', label: 'کیفیت اتصال اپراتورها', children: <ConnectionQualityTab key={id} id={id} active={tab === 'connection-quality'} /> },
+          { key: 'overview', label: 'نمای کلی', children: <Overview id={id} installed={installed && awsPanelAvailable(s)} /> },
           { key: 'checks', label: 'چک‌های ایران', children: <Checks id={id} /> },
-          { key: 'links', label: 'کانفیگ‌ها', children: <Links id={id} active={tab === 'links'} /> },
+          { key: 'links', label: 'کانفیگ‌ها', children: <Links id={id} active={tab === 'links' && awsPanelAvailable(s)} /> },
           { key: 'jobs', label: 'کارها', children: <ServerJobs id={id} /> },
         ]}
       />
@@ -75,6 +78,7 @@ function Overview({ id, installed }: { id: number; installed: boolean }) {
   const setPanelVer = useAction((v: string) => serverAction(id, 'panel-version', { version: v }), { success: 'تغییر نسخه پنل در صف قرار گرفت', invalidate: inv, onSuccess: (j) => openJob((j as Job).id) })
   if (!s) return null
   const st = live.data?.status
+  const aws = isAWSServer(s)
 
   return (
     <Row gutter={[16, 16]}>
@@ -128,7 +132,7 @@ function Overview({ id, installed }: { id: number; installed: boolean }) {
                 />
                 <Button disabled={!xray} loading={setXrayVer.isPending} onClick={() => xray && setXrayVer.mutate(xray)}>اعمال</Button>
               </Flex>
-              <Flex gap={8} align="center" wrap>
+              {!aws && <Flex gap={8} align="center" wrap>
                 <Typography.Text style={{ minWidth: 90 }}>نسخه پنل:</Typography.Text>
                 <Select
                   style={{ minWidth: 160, flex: 1 }} placeholder={s.panel_version || 'انتخاب نسخه'} value={panel} onChange={setPanel}
@@ -136,7 +140,7 @@ function Overview({ id, installed }: { id: number; installed: boolean }) {
                   loading={releases.isLoading}
                 />
                 <Button disabled={!panel} loading={setPanelVer.isPending} onClick={() => panel && setPanelVer.mutate(panel)}>اعمال</Button>
-              </Flex>
+              </Flex>}
               <Flex gap={8} align="center" wrap>
                 <Typography.Text style={{ minWidth: 90 }}>پنل از اینترنت:</Typography.Text>
                 <Switch checked={s.xui_public} loading={setPublic.isPending} onChange={(v) => setPublic.mutate(v)} />

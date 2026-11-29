@@ -48,6 +48,7 @@ const (
 	KindDNSSync       = "dns_sync"
 	KindPurgeProvider = "purge_provider"
 	KindUnpublish     = "unpublish"
+	KindAWSPower      = "aws_power"
 )
 
 // Remote is the SSH session the orchestrator needs; sshx.Client satisfies it
@@ -82,9 +83,11 @@ type Orchestrator struct {
 	Key      *sshx.Keypair
 	Engine   *jobs.Engine
 
-	nameMu sync.Mutex // serialises panelBaseName number picks
-	smart  smartState
-	nodes  nodeState
+	awsQueueMu     sync.Mutex
+	awsServerLocks sync.Map
+	nameMu         sync.Mutex // serialises panelBaseName number picks
+	smart          smartState
+	nodes          nodeState
 	// idleSig is what the idle inbounds looked like at the last stats
 	// round; a change rebuilds the configs that drop them.
 	idleSig string
@@ -108,6 +111,7 @@ type Orchestrator struct {
 	// releases the connection.
 	Master func(ctx context.Context) (NodeAPI, func(), error)
 
+	statsRounds sync.Map // server ID → buffered channel serialising stats reads
 	accessLogOK sync.Map // server ID → access log verified on
 	xrayKicks   sync.Map // server ID → *int restarts tried for a missing access log
 
@@ -138,6 +142,16 @@ func New(db *gorm.DB, st *settings.Store, key *sshx.Keypair, engine *jobs.Engine
 		return providers.New(acc.Type, json.RawMessage(acc.Credentials))
 	}
 	o.Connect = func(ctx context.Context, s *models.Server) (Remote, string, error) {
+		if s.IsAWS() {
+			c, err := sshx.DialImported(ctx, s.IPv4, s.SSHUser, string(s.SSHPrivateKey), s.SSHHostKey, o.SSHWait)
+			if err != nil {
+				return nil, "", err
+			}
+			if s.SSHUser != "root" {
+				return awsSudoRemote{Remote: c}, c.HostKey, nil
+			}
+			return c, c.HostKey, nil
+		}
 		c, err := sshx.DialRetry(ctx, s.IPv4, 22, key, s.SSHHostKey, o.SSHWait)
 		if err != nil {
 			return nil, "", err
@@ -204,6 +218,7 @@ func (o *Orchestrator) defaultDests() []NamedDest {
 func (o *Orchestrator) Register() {
 	o.Engine.Register(KindProvision, o.provision)
 	o.Engine.Register(KindRotate, o.rotate)
+	o.Engine.Register(KindAWSPower, o.awsPower)
 	o.Engine.Register(KindCheck, o.check)
 	o.Engine.Register(KindInstall, o.install)
 	o.Engine.Register(KindSync, o.sync)
@@ -338,7 +353,7 @@ func (o *Orchestrator) inboundPorts(s *models.Server) []int {
 	certOK := s.SSL && s.Hostname != ""
 	var ports []int
 	for _, in := range ins {
-		if forProfile(in, s.Profile) && (certOK || !NeedsCert(in)) {
+		if (in.AddonID != 0 || inboundMatchesServer(in, s)) && forProfile(in, s.Profile) && (certOK || !NeedsCert(in)) {
 			ports = append(ports, in.Port)
 		}
 	}

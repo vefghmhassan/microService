@@ -157,10 +157,11 @@ var ErrNotFound = errors.New("not found at provider")
 type Factory func(credentials json.RawMessage) (Provider, error)
 
 type Field struct {
-	Key    string `json:"key"`
-	Label  string `json:"label"`
-	Secret bool   `json:"secret"`
-	Hint   string `json:"hint,omitempty"`
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Secret   bool   `json:"secret"`
+	Optional bool   `json:"optional,omitempty"`
+	Hint     string `json:"hint,omitempty"`
 }
 
 type Descriptor struct {

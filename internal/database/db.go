@@ -71,6 +71,11 @@ func Migrate(db *gorm.DB) error {
 			return err
 		}
 	}
+	if m := db.Migrator(); m.HasIndex(&models.InboundTemplate{}, "idx_inbound_port_family") {
+		if err := m.DropIndex(&models.InboundTemplate{}, "idx_inbound_port_family"); err != nil {
+			return err
+		}
+	}
 	// Balancer configs are keyed by their mode now, not by location.
 	if m := db.Migrator(); m.HasTable(&models.NodeUpload{}) && m.HasIndex(&models.NodeUpload{}, "idx_node_upload") {
 		if err := m.DropIndex(&models.NodeUpload{}, "idx_node_upload"); err != nil {

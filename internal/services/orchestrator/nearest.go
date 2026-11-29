@@ -8,6 +8,7 @@ import (
 	"microserver/internal/jobs"
 	"microserver/internal/models"
 	"microserver/internal/services/geo"
+	"microserver/internal/services/providers"
 )
 
 // nearestTries is how many of the target provider's closest regions a
@@ -37,6 +38,9 @@ func (o *Orchestrator) NearestRegions(ctx context.Context, src *models.Location,
 
 // CheckTarget says why an account cannot take a "nearest" build.
 func CheckTarget(acc *models.ProviderAccount) error {
+	if providers.IsAWS(acc.Type) {
+		return providers.ErrAWSAttachOnly
+	}
 	if !acc.Enabled {
 		return fmt.Errorf("provider account %s is disabled", acc.Name)
 	}

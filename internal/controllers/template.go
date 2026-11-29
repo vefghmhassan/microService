@@ -34,7 +34,7 @@ func (a *App) GetTemplate(c *fiber.Ctx) error {
 		return err
 	}
 	var servers []models.Server
-	a.DB.Select("id", "name", "ipv4", "ipv6", "ip_family", "status", "sync_status", "applied_hash").
+	a.DB.Select("id", "name", "ipv4", "ipv6", "ip_family", "status", "sync_status", "applied_hash", "provider_account_id").Preload("ProviderAccount").
 		Where("status <> ? AND xui_port > 0", models.ServerDeleted).Find(&servers)
 	for i := range servers {
 		servers[i].IPFamily = servers[i].Family()
@@ -44,7 +44,7 @@ func (a *App) GetTemplate(c *fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{
 		"xray": snap.Xray, "xray_v6": snap.XrayV6, "xray_v6_set": orchestrator.HasXray(snap.XrayV6),
-		"inbounds": snap.Inbounds, "hash": snap.Hash, "hash_v6": snap.HashV6, "servers": servers,
+		"inbounds": snap.Inbounds, "hash": snap.Hash, "hash_v6": snap.HashV6, "hash_aws": snap.HashAWS, "servers": servers,
 	})
 }
 
@@ -150,14 +150,18 @@ func jsonKey(m map[string]any, k string) string {
 	return string(b)
 }
 
-func (a *App) afterTemplateChange(c *fiber.Ctx, sync bool) error {
+func (a *App) afterTemplateChange(c *fiber.Ctx, sync bool, scope ...string) error {
 	snap, err := orchestrator.BumpTemplate(a.DB)
 	if err != nil {
 		return err
 	}
-	resp := fiber.Map{"version": snap.Xray.Version, "hash": snap.Hash, "hash_v6": snap.HashV6}
+	resp := fiber.Map{"version": snap.Xray.Version, "hash": snap.Hash, "hash_v6": snap.HashV6, "hash_aws": snap.HashAWS}
 	if sync {
-		j, err := a.Engine.Enqueue(orchestrator.KindSyncAll, nil, struct{}{}, source(c))
+		p := map[string]string{}
+		if len(scope) > 0 {
+			p["scope"] = scope[0]
+		}
+		j, err := a.Engine.Enqueue(orchestrator.KindSyncAll, nil, p, source(c))
 		if err != nil {
 			return err
 		}
@@ -178,6 +182,7 @@ type inboundInput struct {
 	UploadJSON     *bool  `json:"upload_json"`
 	CDN            *bool  `json:"cdn"`
 	Family         string `json:"family"`
+	Scope          string `json:"scope"`
 	ClientCount    int    `json:"client_count"`
 	Sync           bool   `json:"sync"`
 	// Profiles limits the inbound to servers of these profiles (nil = keep).
@@ -201,6 +206,13 @@ func (a *App) saveInbound(c *fiber.Ctx, t *models.InboundTemplate) error {
 	}
 	if t.ID == 0 {
 		t.Enabled, t.Upload = true, true
+		t.Scope = orchestrator.InboundDefault
+		if t.AddonID == 0 && in.Scope == orchestrator.InboundAWS {
+			t.Scope = in.Scope
+		}
+	}
+	if in.Scope != "" && in.Scope != t.Scope {
+		return errJSON(c, fiber.StatusBadRequest, "invalid inbound scope")
 	}
 	if in.Remark != "" {
 		t.Remark = strings.TrimSpace(in.Remark)
@@ -269,19 +281,12 @@ func (a *App) saveInbound(c *fiber.Ctx, t *models.InboundTemplate) error {
 	default:
 		return errJSON(c, fiber.StatusBadRequest, "family must be v4, v6 or both")
 	}
+	if t.Scope == orchestrator.InboundAWS && t.Family == models.FamilyV6 {
+		return errJSON(c, fiber.StatusBadRequest, "AWS inbounds require IPv4")
+	}
 	// The 3x-ui panel and its subscription keep two Cloudflare ports.
 	if panelPort, subPort := orchestrator.ReservedPorts(a.Settings); t.Port == panelPort || t.Port == subPort {
 		return errJSON(c, fiber.StatusConflict, fmt.Sprintf("پورت %d برای پنل و سابسکریپشن 3x-ui رزرو است (پنل %d، ساب %d)؛ پورت دیگری انتخاب کنید", t.Port, panelPort, subPort))
-	}
-	// One port per server: a "both" inbound may not share its port with any
-	// other, and v4/v6 ones only with the other family.
-	var clash int64
-	q := a.DB.Model(&models.InboundTemplate{}).Where("port = ? AND id <> ?", t.Port, t.ID)
-	if t.Family != models.FamilyBoth {
-		q = q.Where("COALESCE(family, 'both') IN ?", []string{t.Family, models.FamilyBoth})
-	}
-	if q.Count(&clash); clash > 0 {
-		return errJSON(c, fiber.StatusConflict, "این پورت قبلاً برای همین نوع IP استفاده شده است")
 	}
 	for k, v := range map[string]string{"settings": in.Settings, "stream_settings": in.StreamSettings, "sniffing": in.Sniffing} {
 		if err := validJSON(v, k); err != nil {
@@ -306,16 +311,34 @@ func (a *App) saveInbound(c *fiber.Ctx, t *models.InboundTemplate) error {
 	if t.StreamSettings, err = linkgen.PrepareStream(t.StreamSettings); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
-	if err := a.DB.Save(t).Error; err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return errJSON(c, fiber.StatusConflict, "این پورت قبلاً استفاده شده است")
+	clashErr := fiber.NewError(fiber.StatusConflict, "این پورت قبلاً برای همین مجموعه و نوع IP استفاده شده است")
+	err = a.DB.Transaction(func(tx *gorm.DB) error {
+		var clash int64
+		q := tx.Model(&models.InboundTemplate{}).Where("port = ? AND id <> ?", t.Port, t.ID)
+		if t.AddonID == 0 {
+			q = q.Where("(scope = ? OR addon_id <> 0)", t.Scope)
+		}
+		if t.Family != models.FamilyBoth {
+			q = q.Where("COALESCE(family, 'both') IN ?", []string{t.Family, models.FamilyBoth})
+		}
+		if err := q.Count(&clash).Error; err != nil {
+			return err
+		}
+		if clash > 0 {
+			return clashErr
+		}
+		return tx.Save(t).Error
+	})
+	if err != nil {
+		if err == clashErr || strings.Contains(err.Error(), "UNIQUE") {
+			return errJSON(c, fiber.StatusConflict, clashErr.Message)
 		}
 		return err
 	}
 	if t.AddonID != 0 {
 		return a.afterAddonChange(c, t.AddonID, in.Sync)
 	}
-	return a.afterTemplateChange(c, in.Sync)
+	return a.afterTemplateChange(c, in.Sync, t.Scope)
 }
 
 func sanitize(s string) string {
@@ -362,7 +385,7 @@ func (a *App) DeleteInbound(c *fiber.Ctx) error {
 	if t.AddonID != 0 {
 		return a.afterAddonChange(c, t.AddonID, c.Query("sync") == "1")
 	}
-	return a.afterTemplateChange(c, c.Query("sync") == "1")
+	return a.afterTemplateChange(c, c.Query("sync") == "1", t.Scope)
 }
 
 // InboundLinks previews the links of one inbound for a sample host.

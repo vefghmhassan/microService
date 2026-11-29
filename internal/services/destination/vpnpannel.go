@@ -175,8 +175,16 @@ var ErrNoNodes = errors.New("vpn-pannel has no configs on that address")
 // ReplaceAddress moves every config from oldIP to newIP in one transaction on
 // the panel side.
 func (v *VPNPanel) ReplaceAddress(ctx context.Context, oldIP, newIP, country string) (*ReplaceResult, error) {
+	return v.replaceAddress(ctx, oldIP, newIP, country, true)
+}
+
+func (v *VPNPanel) ReplaceAddressInactive(ctx context.Context, oldIP, newIP, country string) (*ReplaceResult, error) {
+	return v.replaceAddress(ctx, oldIP, newIP, country, false)
+}
+
+func (v *VPNPanel) replaceAddress(ctx context.Context, oldIP, newIP, country string, active bool) (*ReplaceResult, error) {
 	payload, _ := json.Marshal(map[string]any{
-		"old_address": oldIP, "new_address": newIP, "country": strings.ToUpper(country), "activate": "true",
+		"old_address": oldIP, "new_address": newIP, "country": strings.ToUpper(country), "activate": fmt.Sprint(active),
 	})
 	resp, body, err := v.do(ctx, func(tok string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.BaseURL+"/admin/v2ray/replace-address", bytes.NewReader(payload))

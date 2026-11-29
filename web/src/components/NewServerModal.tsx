@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Typography } from 'antd'
 import { Link } from 'react-router-dom'
+import { isAWSProvider } from '../lib/aws'
 import { keys, post, useAction, useLocationGroups, useLocations, useNearestRegions, usePlans, useProviders, useRegions } from '../api/hooks'
 import type { IPFamily, Job } from '../api/types'
 import { flagEmoji, money } from '../lib/format'
@@ -37,7 +38,7 @@ const matchLabel: Record<string, string> = { region: '', city: ' (از روی ن
 export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClose: () => void; onJob?: (j: Job) => void }) {
   const [form] = Form.useForm<Values>()
   const { data: locations } = useLocations()
-  const enabledLocs = (locations ?? []).filter((l) => l.enabled)
+  const enabledLocs = (locations ?? []).filter((l) => l.enabled && !isAWSProvider(l.provider_account?.type))
   const [mode, setMode] = useState<Mode>('auto')
   // Automatic placement is the default whenever a priority list exists.
   useEffect(() => {
@@ -66,7 +67,7 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
   const group = enabledGroups.find((g) => g.id === groupId)
   const byLoc = new Map((locations ?? []).map((l) => [l.id, l]))
   // The bundle's locations that can build: the server skips disabled ones.
-  const groupLocs = group ? groupLocIDs(group.location_ids).map((id) => byLoc.get(id)).filter((l) => !!l && l.enabled) : []
+  const groupLocs = group ? groupLocIDs(group.location_ids).map((id) => byLoc.get(id)).filter((l) => !!l && l.enabled && !isAWSProvider(l.provider_account?.type)) : []
   const count = Form.useWatch('count', form)
   const regions = useRegions(accountId)
   const plans = usePlans(accountId, region)
@@ -177,7 +178,7 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
           extra={target?.default_plan ? `پلن: ${target.default_plan} (پلن پیش‌فرض حساب)` : undefined}>
           <Select
             placeholder="انتخاب حساب"
-            options={accounts?.filter((a) => a.enabled).map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
+            options={accounts?.filter((a) => a.enabled && !isAWSProvider(a.type)).map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
           />
         </Form.Item>
         {target && !target.default_plan && (
@@ -204,7 +205,7 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
         <Form.Item name="account_id" label="حساب ارائه‌دهنده" rules={[{ required: true, message: 'یک حساب انتخاب کنید' }]}>
           <Select
             placeholder="انتخاب حساب"
-            options={accounts?.filter((a) => a.enabled).map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
+            options={accounts?.filter((a) => a.enabled && !isAWSProvider(a.type)).map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
             onChange={() => form.setFieldsValue({ region: undefined, plan: undefined })}
           />
         </Form.Item>

@@ -7,6 +7,10 @@ export const serverStatus: Record<ServerStatus, { label: string; color: string }
   configuring: { label: 'پیکربندی', color: 'processing' },
   active: { label: 'فعال', color: 'success' },
   filtered: { label: 'فیلتر', color: 'error' },
+  stopping: { label: 'در حال خاموش شدن', color: 'processing' },
+  stopped: { label: 'خاموش', color: 'default' },
+  starting: { label: 'در حال روشن شدن', color: 'processing' },
+  aws_recovery: { label: 'نیاز به ادامهٔ عملیات AWS', color: 'error' },
   rotating: { label: 'تعویض IP', color: 'warning' },
   error: { label: 'خطا', color: 'error' },
   deleting: { label: 'در حال حذف', color: 'default' },
@@ -23,6 +27,7 @@ export const jobStatus: Record<Job['status'], { label: string; color: string }> 
 
 export const jobKind: Record<string, string> = {
   provision: 'ساخت سرور',
+  aws_power: 'عملیات سرور AWS',
   rotate: 'تعویض IP',
   check: 'چک از ایران',
   install: 'نصب و پیکربندی',
@@ -63,6 +68,7 @@ export const ipStatus: Record<string, { label: string; color: string }> = {
 }
 
 export const rotateMethod: Record<string, string> = {
+  stop_start: 'خاموش و روشن کردن همان سرور',
   primary_ip_swap: 'تعویض Primary IP (خاموش/روشن)',
   reserved_ip: 'Reserved IP (بدون ریبوت)',
   recreate: 'ساخت مجدد سرور',

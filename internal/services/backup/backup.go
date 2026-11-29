@@ -57,6 +57,7 @@ func ConfigModels() []any {
 		// Panel deletions still owed survive a restore, so a deleted
 		// server's configs do not come back to stay.
 		&models.PanelCleanup{},
+		&models.ConnectionMonitor{}, &models.ConnectionCredential{}, &models.ConnectionProbe{},
 	}
 }
 
@@ -64,6 +65,7 @@ func HistoryModels() []any {
 	return []any{
 		&models.Job{}, &models.JobLog{}, &models.CheckRun{}, &models.CheckProbe{},
 		&models.ClientIP{}, &models.IPGeo{},
+		&models.ConnectionRoute{}, &models.ConnectionSample{}, &models.ConnectionTest{},
 	}
 }
 

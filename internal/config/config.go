@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,14 +13,15 @@ import (
 )
 
 type Config struct {
-	Port          string
-	DataDir       string
-	DBPath        string
-	AdminUsername string
-	AdminPassword string
-	JWTSecret     []byte
-	MasterKey     []byte
-	CookieSecure  bool
+	Port                          string
+	DataDir                       string
+	DBPath                        string
+	AdminUsername                 string
+	AdminPassword                 string
+	JWTSecret                     []byte
+	MasterKey                     []byte
+	CookieSecure                  bool
+	ConnectionProbeTrustedProxies []netip.Prefix
 	// UpdaterURL is the updater sidecar (docker-compose service "updater").
 	UpdaterURL string
 	// UpdaterToken authenticates the panel to the updater. It lives in
@@ -42,6 +44,17 @@ func Load() (*Config, error) {
 		AdminPassword: env("ADMIN_PASSWORD", ""),
 		CookieSecure:  strings.EqualFold(env("COOKIE_SECURE", "false"), "true"),
 		UpdaterURL:    strings.TrimRight(env("UPDATER_URL", "http://updater:8091"), "/"),
+	}
+	for _, item := range strings.FieldsFunc(os.Getenv("CONNECTION_PROBE_TRUSTED_PROXIES"), func(r rune) bool { return r == ',' || r == ' ' }) {
+		prefix, err := netip.ParsePrefix(item)
+		if addr, addrErr := netip.ParseAddr(item); addrErr == nil {
+			addr = addr.Unmap()
+			prefix, err = netip.PrefixFrom(addr, addr.BitLen()), nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid CONNECTION_PROBE_TRUSTED_PROXIES entry: %w", err)
+		}
+		cfg.ConnectionProbeTrustedProxies = append(cfg.ConnectionProbeTrustedProxies, prefix)
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("data dir: %w", err)

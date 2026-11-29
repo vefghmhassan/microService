@@ -217,6 +217,7 @@ type liveConns struct {
 	PortIPs map[int]int
 	All     qualitySum
 	PerPort map[int]qualitySum
+	raw     []ssConn
 }
 
 // distinctPeers counts the distinct peers overall and per local port.
@@ -250,7 +251,8 @@ func (o *Orchestrator) readConns(ctx context.Context, remote Remote, ports []int
 	}
 	var users []ssConn
 	byPort := map[int][]ssConn{}
-	for _, c := range parseSS(out) {
+	lc.raw = parseSS(out)
+	for _, c := range lc.raw {
 		if !o.userPeer(c.Peer) {
 			continue
 		}

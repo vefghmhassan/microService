@@ -1,3 +1,4 @@
+import { isAWSProvider } from '../lib/aws'
 import { createContext, useContext, useEffect, useState, type HTMLAttributes } from 'react'
 import { Alert, Badge, Button, Card, Col, Divider, Flex, Form, Input, InputNumber, Modal, Row, Select, Switch, Table, Tag, Tooltip, Typography } from 'antd'
 import { ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, HolderOutlined, LockOutlined, PlusOutlined, SyncOutlined } from '@ant-design/icons'
@@ -302,7 +303,8 @@ function LocationModal({ value, onClose }: { value: Location | 'new' | null; onC
   const region = Form.useWatch('region', form)
   const { data: accounts } = useProviders()
   const regions = useRegions(accountId)
-  const plans = usePlans(accountId, region)
+  const aws = isAWSProvider(accounts?.find((a) => a.id === accountId)?.type)
+  const plans = usePlans(aws ? undefined : accountId, region)
   const cfAccountId = Form.useWatch('cf_account_id', form)
   const zoneName = Form.useWatch('cf_zone_name', form)
   const pattern = Form.useWatch('dns_pattern', form)
@@ -346,7 +348,7 @@ function LocationModal({ value, onClose }: { value: Location | 'new' | null; onC
         <Form.Item name="provider_account_id" label="حساب ارائه‌دهنده" rules={[{ required: true, message: 'حساب را انتخاب کنید' }]}>
           <Select
             options={accounts?.map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
-            onChange={() => form.setFieldsValue({ region: undefined, plan: undefined })}
+            onChange={() => form.setFieldsValue({ region: undefined, plan: undefined, ip_family: 'v4' })}
           />
         </Form.Item>
         <Row gutter={12}>
@@ -362,6 +364,7 @@ function LocationModal({ value, onClose }: { value: Location | 'new' | null; onC
               />
             </Form.Item>
           </Col>
+          {!aws && <>
           <Col xs={24} sm={12}>
             <Form.Item name="plan" label="پلن" rules={[{ required: true, message: 'پلن را انتخاب کنید' }]}>
               <Select
@@ -375,6 +378,7 @@ function LocationModal({ value, onClose }: { value: Location | 'new' | null; onC
               <InputNumber min={0} max={50} style={{ width: '100%' }} />
             </Form.Item>
           </Col>
+          </>}
           <Col xs={12} sm={8}>
             <Form.Item name="country" label="کد کشور"><Input maxLength={2} dir="ltr" placeholder="SG" /></Form.Item>
           </Col>
@@ -406,7 +410,7 @@ function LocationModal({ value, onClose }: { value: Location | 'new' | null; onC
           </Col>
           <Col xs={12} sm={4}>
             <Form.Item name="ip_family" label="کانفیگ‌ها روی" tooltip="ساخت خودکار در این لوکیشن، سرورها را روی این IP می‌سازد (مگر هنگام ساخت عوض شود)">
-              <Select options={[{ value: 'v4', label: 'IPv4' }, { value: 'v6', label: 'IPv6' }]} />
+              <Select options={aws ? [{ value: 'v4', label: 'IPv4' }] : [{ value: 'v4', label: 'IPv4' }, { value: 'v6', label: 'IPv6' }]} />
             </Form.Item>
           </Col>
         </Row>
@@ -414,7 +418,7 @@ function LocationModal({ value, onClose }: { value: Location | 'new' | null; onC
           tooltip="جمع آپلود و دانلود همه اینباندهای هر سرور این لوکیشن؛ با رسیدن به آن مثل سقف سراسری عمل می‌شود. 0 = سقف سراسری تنظیمات. سقف خود سرور بر این مقدم است">
           <CapInput />
         </Form.Item>
-        <Form.Item name="image" label="ایمیج (اختیاری)"><Input dir="ltr" /></Form.Item>
+        {!aws && <Form.Item name="image" label="ایمیج (اختیاری)"><Input dir="ltr" /></Form.Item>}
         <Form.Item name="note" label="یادداشت"><Input /></Form.Item>
 
         <Divider titlePlacement="start" plain>حالت نود و اتصال خودکار</Divider>

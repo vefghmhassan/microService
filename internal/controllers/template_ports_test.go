@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -38,5 +39,34 @@ func TestInboundOnReservedPanelPortsIsRefused(t *testing.T) {
 	a.DB.Model(&models.InboundTemplate{}).Where("port = 2443").Count(&n)
 	if n != 1 {
 		t.Fatal("not saved")
+	}
+}
+
+func TestAWSInboundScopePortValidation(t *testing.T) {
+	a, app := subApp(t)
+	app.Post("/template/inbounds", a.CreateInbound)
+	add := func(scope, family string) int {
+		body, err := json.Marshal(inboundInput{Remark: "test", Protocol: "vless", Port: 2444,
+			Scope: scope, Family: family, Settings: `{}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, result := call(t, app, "POST", "/template/inbounds", string(body))
+		if code != 200 {
+			t.Log(result)
+		}
+		return code
+	}
+	if code := add("default", "both"); code != 200 {
+		t.Fatalf("default: %d", code)
+	}
+	if code := add("aws", "v4"); code != 200 {
+		t.Fatalf("AWS same port: %d", code)
+	}
+	if code := add("aws", "both"); code != 409 {
+		t.Fatalf("AWS scope overlap: %d", code)
+	}
+	if code := add("aws", "v6"); code != 400 {
+		t.Fatalf("AWS v6: %d", code)
 	}
 }

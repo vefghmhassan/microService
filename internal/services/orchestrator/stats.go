@@ -10,12 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"microserver/internal/jobs"
 	"microserver/internal/models"
 	"microserver/internal/services/providers"
 	"microserver/internal/services/settings"
+	"microserver/internal/services/xui"
 )
 
 const gb = int64(1) << 30
@@ -72,6 +74,24 @@ func (o *Orchestrator) CollectAll(ctx context.Context) {
 // CollectStats reads one panel's inbounds (cumulative up/down per inbound and
 // client) and who is online, and stores the per-inbound and server totals.
 func (o *Orchestrator) CollectStats(ctx context.Context, s *models.Server) (err error) {
+	value, _ := o.statsRounds.LoadOrStore(s.ID, make(chan struct{}, 1))
+	round := value.(chan struct{})
+	select {
+	case round <- struct{}{}:
+		defer func() { <-round }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if s.IsAWS() {
+		unlock := o.awsLock(s.ID)
+		defer unlock()
+		if err := o.DB.Preload("ProviderAccount").First(s, s.ID).Error; err != nil {
+			return err
+		}
+		if !awsCanUsePanel(s) {
+			return errors.New("AWS stats are suspended")
+		}
+	}
 	defer func() {
 		if err != nil {
 			o.DB.Model(s).Update("stats_error", truncate(err.Error(), 255))
@@ -97,11 +117,14 @@ func (o *Orchestrator) CollectStats(ctx context.Context, s *models.Server) (err 
 			tagRemark[in.Tag] = strings.TrimPrefix(in.Remark, ManagedPrefix)
 		}
 	}
-	if err := o.ensureAccessLog(ctx, s, panel); err != nil {
-		o.recordIPCollect(s, "", fmt.Errorf("enable access log: %w", err))
-	} else {
-		note, err := o.collectIPs(ctx, remote, panel, s, tagRemark)
-		o.recordIPCollect(s, note, err)
+	inventory := o.qualityInventory(ctx, s, inbounds)
+	if !s.IsAWS() || s.AppliedHash != "" {
+		if err := o.ensureAccessLog(ctx, s, panel); err != nil {
+			o.recordIPCollect(s, "", fmt.Errorf("enable access log: %w", err))
+		} else {
+			note, err := o.collectIPs(ctx, remote, panel, s, tagRemark, inventory)
+			o.recordIPCollect(s, note, err)
+		}
 	}
 	online := map[string]bool{}
 	if emails, err := panel.Onlines(ctx); err == nil {
@@ -121,17 +144,32 @@ func (o *Orchestrator) CollectStats(ctx context.Context, s *models.Server) (err 
 	// ss cannot be read, the email count stands in.
 	live, qNote, connsOK := o.readConns(ctx, remote, ports)
 	qOK := connsOK && o.Settings.Bool(settings.QualityEnabled)
+	if qOK {
+		if err := o.recordQualityTCP(s.ID, inventory, live.raw, time.Now()); err != nil {
+			log.Printf("quality samples server %d: %v", s.ID, err)
+		}
+	}
 	if !o.Settings.Bool(settings.QualityEnabled) {
 		qNote = ""
 	}
-	prevIdle := map[int]*time.Time{}
+	prevStats := map[int]models.InboundStat{}
 	var prev []models.InboundStat
-	o.DB.Select("port", "idle_since").Where("server_id = ?", s.ID).Find(&prev)
+	if err := o.DB.Where("server_id = ?", s.ID).Find(&prev).Error; err != nil {
+		return err
+	}
 	for _, p := range prev {
-		prevIdle[p.Port] = p.IdleSince
+		prevStats[p.Port] = p
 	}
 
 	var up, down int64
+	if s.IsAWS() {
+		up, down = s.TrafficUp, s.TrafficDown
+	}
+	type sample struct {
+		row  models.InboundStat
+		cols []string
+	}
+	var samples []sample
 	onlineTotal := 0
 	now := time.Now()
 	seen := []int{}
@@ -145,8 +183,6 @@ func (o *Orchestrator) CollectStats(ctx context.Context, s *models.Server) (err 
 		if connsOK {
 			n = live.PortIPs[in.Port]
 		}
-		up += in.Up
-		down += in.Down
 		onlineTotal += n
 		seen = append(seen, in.Port)
 		row := models.InboundStat{
@@ -155,6 +191,16 @@ func (o *Orchestrator) CollectStats(ctx context.Context, s *models.Server) (err 
 			Clients: len(in.ClientStats), Online: n, UpdatedAt: now,
 		}
 		cols := []string{"remark", "protocol", "enabled", "up", "down", "clients", "online", "updated_at"}
+		if s.IsAWS() {
+			previous := prevStats[in.Port]
+			row.AWSInboundID, row.RawUp, row.RawDown = in.ID, in.Up, in.Down
+			du, dd := awsCounterDelta(previous, in)
+			row.Up, row.Down = previous.Up+du, previous.Down+dd
+			up, down = up+du, down+dd
+			cols = append(cols, "aws_inbound_id", "raw_up", "raw_down")
+		} else {
+			up, down = up+in.Up, down+in.Down
+		}
 		if qOK {
 			q := live.PerPort[in.Port]
 			row.QConns, row.QRTTMs, row.QKbps, row.QRetransPct = q.Conns, q.RTTMs, q.Kbps, q.RetransPct
@@ -163,26 +209,37 @@ func (o *Orchestrator) CollectStats(ctx context.Context, s *models.Server) (err 
 		if connsOK {
 			// Only a good read moves the idle clock: an ssh or ss error is
 			// not "nobody connected".
-			row.IdleSince = nextIdleSince(prevIdle[in.Port], in.Enable && n == 0, now)
+			row.IdleSince = nextIdleSince(prevStats[in.Port].IdleSince, in.Enable && n == 0, now)
 			cols = append(cols, "idle_since")
 		}
-		o.DB.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "server_id"}, {Name: "port"}},
-			DoUpdates: clause.AssignmentColumns(cols),
-		}).Create(&row)
+		samples = append(samples, sample{row, cols})
 	}
 	if connsOK {
 		onlineTotal = live.IPs
 	}
-	// Inbounds removed from the panel no longer count.
-	q := o.DB.Where("server_id = ?", s.ID)
-	if len(seen) > 0 {
-		q = q.Where("port NOT IN ?", seen)
+	saveStats := func(db *gorm.DB) error {
+		for _, item := range samples {
+			if err := db.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "server_id"}, {Name: "port"}},
+				DoUpdates: clause.AssignmentColumns(item.cols),
+			}).Create(&item.row).Error; err != nil {
+				return err
+			}
+		}
+		// Inbounds removed from the panel no longer appear in the report.
+		q := db.Where("server_id = ?", s.ID)
+		if len(seen) > 0 {
+			q = q.Where("port NOT IN ?", seen)
+		}
+		if err := q.Delete(&models.InboundStat{}).Error; err != nil {
+			return err
+		}
+		s.TrafficUp, s.TrafficDown, s.OnlineCount, s.StatsAt, s.StatsError = up, down, onlineTotal, &now, ""
+		return db.Model(s).Select("traffic_up", "traffic_down", "online_count", "stats_at", "stats_error").Updates(s).Error
 	}
-	q.Delete(&models.InboundStat{})
-
-	s.TrafficUp, s.TrafficDown, s.OnlineCount, s.StatsAt, s.StatsError = up, down, onlineTotal, &now, ""
-	o.DB.Model(s).Select("traffic_up", "traffic_down", "online_count", "stats_at", "stats_error").Updates(s)
+	if err := o.DB.Transaction(saveStats); err != nil {
+		return err
+	}
 	switch {
 	case qOK:
 		o.applyQuality(s, live.All, "")
@@ -228,6 +285,12 @@ func (o *Orchestrator) checkGone(ctx context.Context, s *models.Server, err erro
 func (o *Orchestrator) enforceTrafficCap(s *models.Server) {
 	limit := o.TrafficLimit(s)
 	if limit <= 0 || s.ReplacingAt != nil || s.DeleteAt != nil || s.TrafficUp+s.TrafficDown < limit {
+		return
+	}
+	if s.IsAWS() {
+		if _, err := o.QueueAWSPower(s, "traffic", "auto"); err != nil {
+			log.Printf("aws traffic cap %s: %v", s.Name, err)
+		}
 		return
 	}
 	if !o.Settings.Bool(settings.TrafficAuto) {
@@ -323,6 +386,9 @@ func (o *Orchestrator) checkLowUsage(s *models.Server) {
 // QueueReplace builds a replacement for s (same location first, then the
 // priority list), moves its vpn-pannel configs over and deletes s.
 func (o *Orchestrator) QueueReplace(s *models.Server, reason, source string) (*models.Job, error) {
+	if s.IsAWS() {
+		return nil, ErrAWSDeleteProtected
+	}
 	if s.ReplacingAt != nil {
 		return nil, fmt.Errorf("a replacement for %s is already queued", s.Name)
 	}
@@ -357,4 +423,18 @@ func humanBytes(n int64) string {
 func onlineBefore(r *jobs.Run) int {
 	n, _ := strconv.Atoi(r.GetString("online_before"))
 	return n
+}
+
+func awsCounterDelta(previous models.InboundStat, current xui.Inbound) (int64, int64) {
+	up, down := max(int64(0), current.Up), max(int64(0), current.Down)
+	if previous.ID == 0 || previous.AWSInboundID != current.ID {
+		return up, down
+	}
+	if up >= previous.RawUp {
+		up -= previous.RawUp
+	}
+	if down >= previous.RawDown {
+		down -= previous.RawDown
+	}
+	return up, down
 }

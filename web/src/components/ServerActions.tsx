@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Button, Checkbox, Dropdown, Flex, Modal, Space, Typography } from 'antd'
-import { MoreOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons'
+import { MoreOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons'
 import { cancelScheduledDelete, deleteServer, keys, scheduleDelete, serverAction, useAction, useSettings } from '../api/hooks'
 import { minutesLabel } from '../lib/format'
 import type { Job, Server } from '../api/types'
 import { publicIP } from './ServerIP'
-import { menuActions } from './serverMenu'
+import { awsPanelAvailable, isAWSServer } from '../lib/aws'
+import { canRun, menuActions } from './serverMenu'
 
 /**
  * ServerActions is the action bar for one server. "Rotate IP" is the main
@@ -14,6 +15,9 @@ import { menuActions } from './serverMenu'
 export function ServerActions({ server, compact, onJob }: { server: Server; compact?: boolean; onJob?: (j: Job) => void }) {
   const [rotateOpen, setRotateOpen] = useState(false)
   const [keepOld, setKeepOld] = useState(false)
+  const aws = isAWSServer(server)
+  const awsAvailable = awsPanelAvailable(server)
+  const [modal, modalContext] = Modal.useModal()
   const inv = [keys.servers, keys.server(server.id), ['jobs']]
   const { data: settings } = useSettings()
   const delay = minutesLabel(Math.max(1, Number(settings?.['server.delete_delay_min']) || 10))
@@ -25,12 +29,12 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
     success: `کانفیگ‌ها در حال حذف از پنل‌ها؛ سرور ${delay} بعد حذف می‌شود`, invalidate: inv, onSuccess: (j) => onJob?.(j as Job),
   })
   const unschedule = useAction(() => cancelScheduledDelete(server.id), { success: 'حذف زمان‌بندی‌شده لغو شد', invalidate: inv })
-  const busy = ['creating', 'rotating', 'installing', 'configuring', 'deleting'].includes(server.status)
+  const busy = ['creating', 'rotating', 'installing', 'configuring', 'deleting', 'stopping', 'starting'].includes(server.status)
   const canKeep = server.provider_account?.capabilities?.can_keep_old_ip
 
   const more = menuActions.filter((a) => a.show(server)).flatMap((a) => [
     ...(a.divider ? [{ type: 'divider' as const }] : []),
-    { key: a.key, icon: a.icon, label: a.label(server, delay), danger: a.danger, disabled: a.ok ? !a.ok(server) : false },
+    { key: a.key, icon: a.icon, label: a.label(server, delay), danger: a.danger, disabled: !canRun(a, server) },
   ])
 
   const onMenu = (key: string) => {
@@ -56,8 +60,24 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
 
   return (
     <>
-      <Space.Compact>
-        <Button type="primary" icon={<SwapOutlined />} disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
+      {modalContext}
+      <Flex gap={4} wrap>
+      {aws && server.provider_account?.enabled !== false && server.status === 'stopped' && (
+        <Button type="primary" icon={<PlayCircleOutlined />} loading={run.isPending} onClick={() => run.mutate({ action: 'start' })}>روشن کردن</Button>
+      )}
+      {aws && server.provider_account?.enabled !== false && server.status === 'aws_recovery' && (
+        <Button loading={run.isPending} onClick={() => run.mutate({ action: 'aws-resume' })}>ادامهٔ عملیات AWS</Button>
+      )}
+      {aws && awsAvailable && (
+        <Button icon={<PauseOutlined />} onClick={() => modal.confirm({
+          title: `سرور ${server.name} خاموش شود؟`,
+          content: 'کانفیگ‌های منتشرشده تا روشن کردن دستی سرور غیرفعال می‌شوند.',
+          okText: 'خاموش کردن', cancelText: 'انصراف',
+          onOk: () => run.mutateAsync({ action: 'stop' }),
+        })}>خاموش کردن</Button>
+      )}
+      {(!aws || awsAvailable) && <Space.Compact>
+        <Button type="primary" icon={<SwapOutlined />} aria-label="تعویض IP" disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
           {compact ? null : 'تعویض IP'}
         </Button>
         {!compact && (
@@ -68,7 +88,8 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
         <Dropdown menu={{ items: more, onClick: ({ key }) => onMenu(key) }} trigger={['click']} disabled={server.status === 'deleted'}>
           <Button icon={<MoreOutlined />} aria-label="عملیات بیشتر" />
         </Dropdown>
-      </Space.Compact>
+      </Space.Compact>}
+      </Flex>
 
       <Modal
         open={rotateOpen}
@@ -84,8 +105,9 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
       >
         <Flex vertical gap={12}>
           <Typography.Text>
-            IP فعلی <Typography.Text code>{publicIP(server) || '—'}</Typography.Text> کنار گذاشته می‌شود، IP جدید از ایران چک می‌شود
-            و کانفیگ‌ها در vpn-pannel به IP جدید منتقل می‌شوند.
+            {aws
+              ? 'همان Instance خاموش و روشن می‌شود. کانفیگ‌ها پس از تأیید IPv4 تازه دوباره در دسترس قرار می‌گیرند.'
+              : <>IP فعلی <Typography.Text code>{publicIP(server) || '—'}</Typography.Text> کنار گذاشته می‌شود، IP جدید از ایران چک می‌شود و کانفیگ‌ها در vpn-pannel به IP جدید منتقل می‌شوند.</>}
           </Typography.Text>
           {canKeep && (
             <Checkbox checked={keepOld} onChange={(e) => setKeepOld(e.target.checked)}>

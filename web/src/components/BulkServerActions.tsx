@@ -3,6 +3,7 @@ import { App, Button, Checkbox, Dropdown, Flex, Modal, Typography } from 'antd'
 import { CloseOutlined, DownOutlined, SwapOutlined } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { bulkServerAction, keys, useSettings, type BulkResult } from '../api/hooks'
+import { awsPanelAvailable } from '../lib/aws'
 import type { Server } from '../api/types'
 import { minutesLabel } from '../lib/format'
 import { canRun, menuActions, type MenuAction } from './serverMenu'
@@ -11,7 +12,7 @@ const busy = new Set(['creating', 'rotating', 'installing', 'configuring', 'dele
 
 // Rotate is the main button of one server; in bulk it is one more action.
 const rotate: MenuAction = {
-  key: 'rotate', icon: <SwapOutlined />, label: () => 'تعویض IP', show: () => true, ok: (s) => !busy.has(s.status),
+  key: 'rotate', icon: <SwapOutlined />, label: () => 'تعویض IP', show: () => true, ok: (s) => awsPanelAvailable(s) && !busy.has(s.status),
 }
 
 /**

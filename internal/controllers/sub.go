@@ -86,6 +86,9 @@ func BuildSub(db *gorm.DB) (links []string, up, down int64, err error) {
 	}
 	var lines []string
 	for _, s := range servers {
+		if s.IsAWS() && s.AppliedHash == "" {
+			continue
+		}
 		label := s.Name + " · "
 		if f := flag(s.Country); f != "" {
 			label = f + " " + label

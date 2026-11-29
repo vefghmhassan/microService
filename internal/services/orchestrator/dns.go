@@ -391,7 +391,7 @@ func (o *Orchestrator) RenewCerts(ctx context.Context) error {
 	}
 	var zones []zone
 	o.DB.Model(&models.Server{}).Distinct("cf_account_id", "cf_zone_id", "cf_zone_name").
-		Where("ssl = ? AND status IN ? AND cf_zone_name <> ''", true, []string{models.ServerActive, models.ServerFiltered}).
+		Where("ssl = ? AND status IN ? AND cf_zone_name <> '' AND (aws_identity = '' OR applied_hash <> '')", true, []string{models.ServerActive, models.ServerFiltered}).
 		Scan(&zones)
 	var errs []error
 	for _, z := range zones {
@@ -401,7 +401,7 @@ func (o *Orchestrator) RenewCerts(ctx context.Context) error {
 			continue
 		}
 		var stale []models.Server
-		o.DB.Where("ssl = ? AND cf_zone_name = ? AND status IN ? AND (cert_not_after IS NULL OR cert_not_after < ?)",
+		o.DB.Where("ssl = ? AND cf_zone_name = ? AND status IN ? AND (cert_not_after IS NULL OR cert_not_after < ?) AND (aws_identity = '' OR applied_hash <> '')",
 			true, z.CFZoneName, []string{models.ServerActive, models.ServerFiltered}, cert.NotAfter).Find(&stale)
 		for i := range stale {
 			id := stale[i].ID

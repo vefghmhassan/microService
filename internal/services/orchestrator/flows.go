@@ -2,8 +2,10 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,6 +63,9 @@ func (o *Orchestrator) provision(ctx context.Context, r *jobs.Run) error {
 	var acc models.ProviderAccount
 	if err := o.DB.First(&acc, p.AccountID).Error; err != nil {
 		return fmt.Errorf("provider account %d: %w", p.AccountID, err)
+	}
+	if providers.IsAWS(acc.Type) {
+		return providers.ErrAWSAttachOnly
 	}
 	prov, err := o.Provider(&acc)
 	if err != nil {
@@ -458,6 +463,9 @@ func (o *Orchestrator) rotate(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() {
+		return errors.New("use the AWS power workflow")
+	}
 	prov, err := o.Provider(s.ProviderAccount)
 	if err != nil {
 		return err
@@ -681,6 +689,9 @@ func (o *Orchestrator) install(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() {
+		return providers.ErrAWSAttachOnly
+	}
 	o.assignHostname(r, s, p.ReplaceServerID)
 	if !r.Done("install") {
 		if err := o.installAndApply(ctx, r, s, p.Version); err != nil {
@@ -834,7 +845,17 @@ func (o *Orchestrator) applyWith(ctx context.Context, r *jobs.Run, s *models.Ser
 	}
 	// A server whose location lists no Reality SNI picks one it can reach.
 	o.autoSNI(ctx, r, s, panel, snap)
-	if err := Apply(ctx, panel, snap.For(s), r.Info); err != nil {
+	scoped := snap.For(s)
+	if s.IsAWS() {
+		for _, candidate := range scoped.Inbounds {
+			if candidate.Enabled && candidate.Port == s.XUIPort {
+				s.SyncStatus = models.SyncFailed
+				o.save(r, s, "sync_status")
+				return fmt.Errorf("inbound %q shares port %d with the existing 3x-ui panel", candidate.Remark, s.XUIPort)
+			}
+		}
+	}
+	if err := Apply(ctx, panel, scoped, r.Info); err != nil {
 		s.SyncStatus = models.SyncFailed
 		o.save(r, s, "sync_status")
 		return err
@@ -846,16 +867,18 @@ func (o *Orchestrator) applyWith(ctx context.Context, r *jobs.Run, s *models.Ser
 	if s.XUIPort > 0 {
 		panelPort = s.XUIPort
 	}
-	if _, err := remote.Run(ctx, "bash -c "+sshx.ShellQuote(hostTuningScript(snap.For(s), panelPort, subPort)), nil); err != nil {
-		r.Logf("warn", "firewall/BBR: %v", err)
+	if !s.IsAWS() {
+		if _, err := remote.Run(ctx, "bash -c "+sshx.ShellQuote(hostTuningScript(scoped, panelPort, subPort)), nil); err != nil {
+			r.Logf("warn", "firewall/BBR: %v", err)
+		}
 	}
 	ns := o.forUpload(snap, s)
 	if len(ns.Clean) == 0 && s.DNSProxied && s.Hostname != "" {
 		ns.Clean, _ = cleanip.Pick(o.DB, o.Settings.Int(settings.CleanIPPerLink))
 	}
 	o.syncPanelPro(ctx, r, s, panel, ns)
-	s.AppliedHash = snap.HashFor(s.Family())
-	s.AddonHash = snap.For(s).AddonHash
+	s.AppliedHash = snap.HashForServer(s)
+	s.AddonHash = scoped.AddonHash
 	s.SyncStatus = models.SyncSynced
 	o.save(r, s, "applied_hash", "addon_hash", "sync_status", "xray_version")
 	return nil
@@ -866,6 +889,9 @@ func (o *Orchestrator) sync(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() && !awsCanUsePanel(s) {
+		return errors.New("AWS panel is suspended")
+	}
 	if s.XUIPort == 0 {
 		return errors.New("3x-ui is not installed on this server")
 	}
@@ -875,7 +901,17 @@ func (o *Orchestrator) sync(ctx context.Context, r *jobs.Run) error {
 		return fmt.Errorf("ssh: %w", err)
 	}
 	defer remote.Close()
-	if err := o.ensureAddonXray(ctx, r, s, remote); err != nil {
+	if s.IsAWS() {
+		o.assignHostname(r, s, 0)
+		if err := o.syncDNS(ctx, r, s); err != nil {
+			return err
+		}
+		if s.SSL {
+			if err := o.pushCert(ctx, r, s, remote); err != nil {
+				return err
+			}
+		}
+	} else if err := o.ensureAddonXray(ctx, r, s, remote); err != nil {
 		r.Logf("warn", "%v", err)
 	}
 	if err := o.applyWith(ctx, r, s, remote); err != nil {
@@ -894,12 +930,30 @@ func (o *Orchestrator) sync(ctx context.Context, r *jobs.Run) error {
 		o.save(r, s, "sync_status")
 		return fmt.Errorf("vpn-pannel: %w", err)
 	}
+	if s.IsAWS() && s.Role == models.RoleNode && s.NodeID == 0 {
+		return o.nodeJoin(ctx, r, s, remote)
+	}
 	return nil
 }
 
 func (o *Orchestrator) syncAll(ctx context.Context, r *jobs.Run) error {
+	var p struct {
+		Scope string `json:"scope"`
+	}
+	if err := r.Params(&p); err != nil {
+		return err
+	}
 	var servers []models.Server
-	o.DB.Where("status IN ? AND xui_port > 0 AND role <> ?", []string{models.ServerActive, models.ServerFiltered}, models.RoleMaster).Find(&servers)
+	q := o.DB.Where("status IN ? AND xui_port > 0 AND role <> ?", []string{models.ServerActive, models.ServerFiltered}, models.RoleMaster)
+	switch p.Scope {
+	case InboundAWS:
+		q = q.Where("aws_identity <> ''")
+	case InboundDefault:
+		q = q.Where("aws_identity = ''")
+	}
+	if err := q.Find(&servers).Error; err != nil {
+		return err
+	}
 	for i := range servers {
 		id := servers[i].ID
 		if _, err := o.Engine.Enqueue(KindSync, &id, struct{}{}, r.Job.Source); err != nil {
@@ -920,6 +974,9 @@ func (o *Orchestrator) upload(ctx context.Context, r *jobs.Run) error {
 	s, err := o.loadServer(r)
 	if err != nil {
 		return err
+	}
+	if s.IsAWS() && !awsCanUsePanel(s) {
+		return errors.New("AWS panel is suspended")
 	}
 	return o.uploadLinks(ctx, r, s, p.BaseName, nil)
 }
@@ -948,6 +1005,9 @@ func AdsBaseName(base string, ads, both bool) string {
 // uploadTo sends the server's links to each of dests. It fails only when
 // none of them took the upload.
 func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Server, baseName string, dests []NamedDest, only map[uint]bool) error {
+	if s.IsAWS() && s.AppliedHash == "" {
+		return errors.New("sync the AWS template before publication")
+	}
 	snap, err := LoadSnapshot(o.DB)
 	if err != nil {
 		return err
@@ -998,6 +1058,13 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 		r.Info("node-only mode: %d links kept out of vpn-pannel", len(urls))
 		ok, dests = 1, nil
 	}
+	var publications map[uint][]bool
+	if s.IsAWS() {
+		publications, err = awsPublished(s)
+		if err != nil {
+			return err
+		}
+	}
 	for _, d := range dests {
 		ads := d.Ads
 		if len(ads) == 0 {
@@ -1011,6 +1078,9 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 				errs = append(errs, fmt.Errorf("%s: %w", d.Name, err))
 				continue
 			}
+			if publications != nil && !slices.Contains(publications[d.ID], a) {
+				publications[d.ID] = append(publications[d.ID], a)
+			}
 			ok++
 			r.Info("%s: uploaded %d links as %s", d.Name, len(urls), name)
 		}
@@ -1022,7 +1092,19 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 	s.UploadedIP, s.UploadedAt = LinkHost(s), &now
 	s.UploadedInbounds = joinIDs(uploadIDs(us))
 	s.PanelRemovedAt = nil
-	o.save(r, s, "uploaded_ip", "uploaded_at", "uploaded_inbounds", "panel_removed_at")
+	columns := []string{"uploaded_ip", "uploaded_at", "uploaded_inbounds", "panel_removed_at"}
+	if publications != nil {
+		encoded, err := json.Marshal(publications)
+		if err != nil {
+			return err
+		}
+		s.AWSPublications = string(encoded)
+		columns = append(columns, "aws_publications")
+	}
+	if err := o.DB.Model(s).Select(columns).Updates(s).Error; err != nil {
+		return err
+	}
+	r.PublishServer(s)
 	return nil
 }
 
@@ -1134,6 +1216,9 @@ func (o *Orchestrator) unpublish(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
+	if s.IsAWS() && !awsCanUsePanel(s) {
+		return errors.New("AWS panel is suspended")
+	}
 	r.Step("remove configs from vpn-pannel")
 	addrs := []string{}
 	seen := map[string]bool{}
@@ -1171,7 +1256,8 @@ func (o *Orchestrator) unpublish(ctx context.Context, r *jobs.Run) error {
 	}
 	now := time.Now()
 	s.UploadedIP, s.UploadedAt, s.UploadedInbounds, s.PanelRemovedAt = "", nil, "", &now
-	o.save(r, s, "uploaded_ip", "uploaded_at", "uploaded_inbounds", "panel_removed_at")
+	s.AWSPublications = ""
+	o.save(r, s, "uploaded_ip", "uploaded_at", "uploaded_inbounds", "panel_removed_at", "aws_publications")
 	o.notify("🧹 کانفیگ‌های سرور %s از پنل‌های مقصد حذف شد", s.Name)
 	return nil
 }
@@ -1182,6 +1268,9 @@ func (o *Orchestrator) check(ctx context.Context, r *jobs.Run) error {
 	s, err := o.loadServer(r)
 	if err != nil {
 		return err
+	}
+	if s.IsAWS() && !awsCanUsePanel(s) {
+		return errors.New("AWS panel is suspended")
 	}
 	if s.PublicIP() == "" {
 		return fmt.Errorf("server has no IP%s", s.Family())
@@ -1205,7 +1294,13 @@ func (o *Orchestrator) check(ctx context.Context, r *jobs.Run) error {
 		}
 		if o.Settings.Bool(settings.AutoRotate) && s.DeleteAt == nil {
 			id := s.ID
-			if _, err := o.Engine.Enqueue(KindRotate, &id, RotateParams{Reason: "auto: filtered"}, "auto"); err != nil {
+			var err error
+			if s.IsAWS() {
+				_, err = o.QueueAWSPower(s, "rotate", "auto")
+			} else {
+				_, err = o.Engine.Enqueue(KindRotate, &id, RotateParams{Reason: "auto: filtered"}, "auto")
+			}
+			if err != nil {
 				return err
 			}
 			r.Info("auto-rotate queued")
@@ -1239,6 +1334,9 @@ func (o *Orchestrator) delete(ctx context.Context, r *jobs.Run) error {
 	s, err := o.loadServer(r)
 	if err != nil {
 		return err
+	}
+	if s.IsAWS() || providers.IsAWS(s.ProviderAccount.Type) {
+		return ErrAWSDeleteProtected
 	}
 	if s.Status == models.ServerDeleted {
 		r.Info("server is already deleted")

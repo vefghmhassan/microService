@@ -59,7 +59,7 @@ var SmartDelay = 20 * time.Second
 var smartKinds = map[string]bool{
 	KindProvision: true, KindInstall: true, KindRotate: true, KindDelete: true,
 	KindSync: true, KindUpload: true, KindPurgeProvider: true, KindProvisionAuto: true,
-	KindCheck: true, KindDNSSync: true, KindUnpublish: true,
+	KindCheck: true, KindDNSSync: true, KindUnpublish: true, KindAWSPower: true,
 }
 
 // OnJobFinish queues a smart sync after jobs that change servers.

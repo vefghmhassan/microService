@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,6 +105,12 @@ func (o *Orchestrator) provisionAuto(ctx context.Context, r *jobs.Run) error {
 	if err := r.Params(&p); err != nil {
 		return err
 	}
+	if p.ReplaceServerID != 0 {
+		var old models.Server
+		if err := o.DB.First(&old, p.ReplaceServerID).Error; err == nil && old.IsAWS() {
+			return ErrAWSDeleteProtected
+		}
+	}
 	if p.Count < 1 {
 		p.Count = 1
 	}
@@ -128,6 +135,9 @@ func (o *Orchestrator) provisionAuto(ctx context.Context, r *jobs.Run) error {
 	if err := o.DB.Preload("ProviderAccount").Where("enabled = ?", true).Order("priority, id").Find(&locs).Error; err != nil {
 		return err
 	}
+	locs = slices.DeleteFunc(locs, func(loc models.Location) bool {
+		return loc.ProviderAccount != nil && providers.IsAWS(loc.ProviderAccount.Type)
+	})
 	if p.PreferServerLocation && p.ReplaceServerID != 0 {
 		var old models.Server
 		if err := o.DB.Preload("ProviderAccount").First(&old, p.ReplaceServerID).Error; err == nil && old.ProviderAccount != nil {
@@ -286,6 +296,9 @@ func (o *Orchestrator) keptSoFar(r *jobs.Run) int {
 // deleted afterwards, so a filtered IP is never handed back to us mid-search.
 func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models.Location, need int, family string) ([]*models.Server, error) {
 	acc := loc.ProviderAccount
+	if acc != nil && providers.IsAWS(acc.Type) {
+		return nil, providers.ErrAWSAttachOnly
+	}
 	prov, err := o.Provider(acc)
 	if err != nil {
 		return nil, err

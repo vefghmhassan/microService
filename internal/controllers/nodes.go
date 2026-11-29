@@ -9,6 +9,7 @@ import (
 
 	"microserver/internal/models"
 	"microserver/internal/services/orchestrator"
+	"microserver/internal/services/providers"
 )
 
 // NodesOverview is the node page's data: the master panel's server, the
@@ -61,6 +62,9 @@ func (a *App) CreateMaster(c *fiber.Ctx) error {
 	}
 	if !acc.Enabled {
 		return errJSON(c, fiber.StatusBadRequest, "این حساب غیرفعال است")
+	}
+	if providers.IsAWS(acc.Type) {
+		return errJSON(c, fiber.StatusBadRequest, providers.ErrAWSAttachOnly.Error())
 	}
 	p.Role, p.IPFamily, p.Upload = models.RoleMaster, models.FamilyV4, nil
 	if p.Name == "" {

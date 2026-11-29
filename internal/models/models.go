@@ -188,6 +188,10 @@ const (
 	ServerActive      = "active"
 	ServerFiltered    = "filtered"
 	ServerRotating    = "rotating"
+	ServerStopping    = "stopping"
+	ServerStopped     = "stopped"
+	ServerStarting    = "starting"
+	ServerAWSRecovery = "aws_recovery"
 	ServerError       = "error"
 	ServerDeleting    = "deleting"
 	ServerDeleted     = "deleted"
@@ -206,7 +210,7 @@ type Server struct {
 	Name              string           `gorm:"size:100;not null" json:"name"`
 	ProviderAccountID uint             `gorm:"index" json:"provider_account_id"`
 	ProviderAccount   *ProviderAccount `json:"provider_account,omitempty"`
-	ProviderRef       string           `gorm:"size:64;index" json:"provider_ref"`
+	ProviderRef       string           `gorm:"size:300;index" json:"provider_ref"`
 	Region            string           `gorm:"size:64" json:"region"`
 	Plan              string           `gorm:"size:64" json:"plan"`
 	Image             string           `gorm:"size:128" json:"image"`
@@ -219,8 +223,13 @@ type Server struct {
 	// IPFamily is what clients use: "v4", or "v6" for links, DNS (AAAA),
 	// reachability checks and the v6 templates. SSH and installs always go
 	// over IPv4.
-	IPFamily   string `gorm:"size:2;default:v4" json:"ip_family"`
-	SSHHostKey string `gorm:"type:text" json:"-"`
+	IPFamily        string        `gorm:"size:2;default:v4" json:"ip_family"`
+	SSHHostKey      string        `gorm:"type:text" json:"-"`
+	SSHUser         string        `gorm:"size:64" json:"ssh_user,omitempty"`
+	SSHPrivateKey   secret.String `json:"-"`
+	AWSIdentity     string        `gorm:"not null;default:'';uniqueIndex:idx_server_aws_identity,where:aws_identity <> ''" json:"-"`
+	AWSOperation    string        `gorm:"type:text" json:"-"`
+	AWSPublications string        `gorm:"type:text" json:"-"`
 	// LocationID is the placement entry the server was built for (0 = manual).
 	LocationID uint `gorm:"index" json:"location_id"`
 	// IdentitySeed makes the server's Reality inbounds its own: keys, short
@@ -459,6 +468,8 @@ func NormFamily(f string) string {
 }
 
 // Family is the server's IP family ("v4" when unset).
+func (s *Server) IsAWS() bool { return s.AWSIdentity != "" }
+
 func (s *Server) Family() string { return NormFamily(s.IPFamily) }
 
 // PublicIP is the address clients use: the IPv6 on a v6 server, else the IPv4.
@@ -471,16 +482,19 @@ func (s *Server) PublicIP() string {
 
 // InboundStat is the latest traffic/online reading of one inbound on a server.
 type InboundStat struct {
-	ID       uint   `gorm:"primaryKey" json:"id"`
-	ServerID uint   `gorm:"uniqueIndex:idx_inbound_stat" json:"server_id"`
-	Port     int    `gorm:"uniqueIndex:idx_inbound_stat" json:"port"`
-	Remark   string `gorm:"size:100" json:"remark"`
-	Protocol string `gorm:"size:16" json:"protocol"`
-	Enabled  bool   `json:"enabled"`
-	Up       int64  `json:"up"`
-	Down     int64  `json:"down"`
-	Clients  int    `json:"clients"`
-	Online   int    `json:"online"`
+	ID           uint   `gorm:"primaryKey" json:"id"`
+	ServerID     uint   `gorm:"uniqueIndex:idx_inbound_stat" json:"server_id"`
+	Port         int    `gorm:"uniqueIndex:idx_inbound_stat" json:"port"`
+	Remark       string `gorm:"size:100" json:"remark"`
+	Protocol     string `gorm:"size:16" json:"protocol"`
+	Enabled      bool   `json:"enabled"`
+	Up           int64  `json:"up"`
+	Down         int64  `json:"down"`
+	AWSInboundID int    `json:"-"`
+	RawUp        int64  `json:"-"`
+	RawDown      int64  `json:"-"`
+	Clients      int    `json:"clients"`
+	Online       int    `json:"online"`
 	// Connection quality of this inbound's users (see Server.Quality*).
 	QConns      int     `gorm:"column:q_conns" json:"q_conns"`
 	QRTTMs      float64 `gorm:"column:q_rtt_ms" json:"q_rtt_ms"`
@@ -663,9 +677,10 @@ type InboundTemplate struct {
 	Remark   string `gorm:"size:100;not null" json:"remark"`
 	Protocol string `gorm:"size:16;not null" json:"protocol"`
 	// Port is unique per family; "both" may not share a port with either.
-	Port int `gorm:"uniqueIndex:idx_inbound_port_family;not null" json:"port"`
+	Port int `gorm:"uniqueIndex:idx_inbound_port_family_scope;not null" json:"port"`
 	// Family is "v4", "v6" or "both": which servers get this inbound.
-	Family         string `gorm:"size:4;default:both;uniqueIndex:idx_inbound_port_family" json:"family"`
+	Family         string `gorm:"size:4;default:both;uniqueIndex:idx_inbound_port_family_scope" json:"family"`
+	Scope          string `gorm:"size:8;not null;default:default;uniqueIndex:idx_inbound_port_family_scope" json:"scope"`
 	Enabled        bool   `json:"enabled"`
 	Settings       string `gorm:"type:text" json:"settings"`
 	StreamSettings string `gorm:"type:text" json:"stream_settings"`
@@ -784,6 +799,7 @@ func All() []any {
 		&CloudflareAccount{}, &Certificate{}, &CleanIP{}, &CleanIPSource{}, &CDNAddon{},
 		&SmartProfile{}, &SmartRule{}, &SmartUpload{}, &PanelCleanup{}, &NodeUpload{}, &BalancerMode{},
 		&LocationGroup{},
+		&ConnectionMonitor{}, &ConnectionCredential{}, &ConnectionRoute{}, &ConnectionSample{}, &ConnectionProbe{}, &ConnectionTest{},
 	}
 }
 

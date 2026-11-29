@@ -11,6 +11,7 @@ import (
 
 	"microserver/internal/models"
 	"microserver/internal/services/orchestrator"
+	"microserver/internal/services/providers"
 )
 
 func (a *App) ListLocations(c *fiber.Ctx) error {
@@ -56,7 +57,7 @@ func (a *App) saveLocation(c *fiber.Ctx, l *models.Location) error {
 	if err := a.DB.First(&acc, in.ProviderAccountID).Error; err != nil {
 		return errJSON(c, fiber.StatusBadRequest, "provider account not found")
 	}
-	if strings.TrimSpace(in.Region) == "" || strings.TrimSpace(in.Plan) == "" {
+	if strings.TrimSpace(in.Region) == "" || (!providers.IsAWS(acc.Type) && strings.TrimSpace(in.Plan) == "") {
 		return errJSON(c, fiber.StatusBadRequest, "منطقه و پلن لازم است")
 	}
 	if in.Capacity < 0 || in.Capacity > 50 {
@@ -131,6 +132,9 @@ func (a *App) saveLocation(c *fiber.Ctx, l *models.Location) error {
 		return err
 	}
 	l.IPFamily = models.NormFamily(in.IPFamily)
+	if providers.IsAWS(acc.Type) && l.IPFamily == models.FamilyV6 {
+		return errJSON(c, fiber.StatusBadRequest, "AWS requires dynamic IPv4")
+	}
 	l.DNS = dns
 	if in.Enabled != nil {
 		l.Enabled = *in.Enabled

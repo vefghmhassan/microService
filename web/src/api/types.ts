@@ -1,6 +1,7 @@
 export type ServerStatus =
   | 'creating' | 'checking' | 'installing' | 'configuring' | 'active'
   | 'filtered' | 'rotating' | 'error' | 'deleting' | 'deleted'
+  | 'stopped' | 'stopping' | 'starting' | 'aws_recovery'
 
 export interface ProviderAccount {
   id: number
@@ -30,7 +31,7 @@ export interface ProviderBilling {
 }
 
 export interface Capabilities {
-  rotate_method: 'primary_ip_swap' | 'reserved_ip' | 'recreate'
+  rotate_method: 'primary_ip_swap' | 'reserved_ip' | 'recreate' | 'stop_start'
   can_keep_old_ip: boolean
   default_image: string
 }
@@ -39,7 +40,17 @@ export interface ProviderField {
   key: string
   label: string
   secret: boolean
+  optional?: boolean
   hint?: string
+}
+
+export interface AWSInstance {
+  ref: string
+  identity: string
+  name: string
+  status: string
+  ipv4: string
+  issue?: string
 }
 
 export interface ProviderType {
@@ -397,7 +408,10 @@ export interface XrayTemplate {
   updated_at: string
 }
 
+export type InboundScope = 'default' | 'aws'
+
 export interface InboundTemplate {
+  scope?: InboundScope
   id: number
   remark: string
   protocol: 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria'
@@ -449,7 +463,8 @@ export interface TemplateResponse {
   inbounds: InboundTemplate[]
   hash: string
   hash_v6: string
-  servers: Pick<Server, 'id' | 'name' | 'ipv4' | 'ipv6' | 'ip_family' | 'status' | 'sync_status' | 'applied_hash'>[]
+  hash_aws: string
+  servers: Pick<Server, 'provider_account' | 'id' | 'name' | 'ipv4' | 'ipv6' | 'ip_family' | 'status' | 'sync_status' | 'applied_hash'>[]
 }
 
 export interface Link {
@@ -801,4 +816,72 @@ export interface SmartPreview {
   off: string
   error: string
   json: string
+}
+
+
+export interface ConnectionOperator {
+  asn: number
+  isp: string
+  probe_count: number
+  online_probes: number
+  last_probe?: string
+}
+
+export interface ConnectionRoute {
+  id: number
+  inbound_key: string
+  name: string
+  protocol: string
+  transport: string
+  port: number
+  variant: string
+  destination: string
+  credential: boolean
+  issue?: string
+}
+
+export interface PassiveConnection {
+  inbound_key: string
+  asn: number
+  accepted: number
+  tcp_at?: string
+  tcp_samples: number
+  quality: 'good' | 'poor' | 'insufficient'
+  rtt_ms: number
+  kbps: number
+  retrans_pct: number
+}
+
+export interface ActiveConnection {
+  route_id: number
+  asn: number
+  passed: number
+  failed: number
+  unknown: number
+  status: 'passed' | 'failed' | 'unknown' | 'unstable'
+  reason?: string
+  last_test?: string
+  latency_ms?: number
+  pending: boolean
+}
+
+export interface ConnectionQualityReport {
+  enabled: boolean
+  serving: boolean
+  requested_at?: string
+  collected_at?: string
+  source: 'waiting' | 'reading' | 'error'
+  operators: ConnectionOperator[]
+  routes: ConnectionRoute[]
+  credentials: { port: number; name: string; configured: boolean }[]
+  passive: PassiveConnection[]
+  active: ActiveConnection[]
+}
+
+export interface ConnectionProbe {
+  id: number
+  name: string
+  asn: number
+  isp?: string
+  last_seen?: string
 }

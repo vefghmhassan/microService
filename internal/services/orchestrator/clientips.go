@@ -84,12 +84,16 @@ awk '/ accepted / {
   }
   if (a == "") next
   sub(/^(tcp|udp):/, "", a); sub(/:[0-9]+$/, "", a); gsub(/[][]/, "", a)
-  k = a "\t" e "\t" t; n[k]++
   ts = $1 " " $2
+  # Keep five-minute buckets for the operator report. Each bucket expands
+  # into the existing GeoIP totals in the same read.
+  m = substr($2, 4, 2) + 0
+  b = $1 " " substr($2, 1, 2) ":" int(m / 5)
+  k = a "\t" e "\t" t "\t" b; n[k]++
   if (!(k in f)) f[k] = ts
   l[k] = ts
 }
-END { for (k in n) print k "\t" n[k] "\t" f[k] "\t" l[k] }' "$T"
+END { for (k in n) { split(k, p, "\t"); print p[1] "\t" p[2] "\t" p[3] "\t" n[k] "\t" f[k] "\t" l[k] } }' "$T"
 rm -f "$T"
 `
 
@@ -171,7 +175,7 @@ func zoneOf(z string) (*time.Location, error) {
 // collectIPs reads the client addresses seen since the last run and stores
 // them, with their GeoIP answer, keyed by server, day, address and user. It
 // returns a short note for the report's per-server status.
-func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Panel, s *models.Server, tagRemark map[string]string) (string, error) {
+func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Panel, s *models.Server, tagRemark map[string]string, inventory qualityInventory) (string, error) {
 	out, err := remote.Run(ctx, accessLogScript, nil)
 	if err != nil {
 		return "", fmt.Errorf("access log: %w: %.200s", err, strings.TrimSpace(out))
@@ -206,6 +210,9 @@ func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Pane
 	note := fmt.Sprintf("log %s bytes, %d rows", sum.Size, len(sum.Rows))
 	if len(sum.Rows) == 0 {
 		return note, nil
+	}
+	if err := o.recordQualityAccepted(s.ID, inventory, sum.Rows); err != nil {
+		log.Printf("quality accepted server %d: %v", s.ID, err)
 	}
 	return note, StoreClientIPs(o.DB, o.Geo, s.ID, sum.Rows, tagRemark)
 }
@@ -249,9 +256,10 @@ func StoreClientIPs(db *gorm.DB, geo GeoLookup, serverID uint, rows []seenIP, ta
 	err := db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "server_id"}, {Name: "day"}, {Name: "ip"}, {Name: "email"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"conns":     gorm.Expr("client_ips.conns + excluded.conns"),
-			"last_seen": gorm.Expr("excluded.last_seen"),
-			"inbound":   gorm.Expr("excluded.inbound"),
+			"conns":      gorm.Expr("client_ips.conns + excluded.conns"),
+			"last_seen":  gorm.Expr("MAX(client_ips.last_seen, excluded.last_seen)"),
+			"first_seen": gorm.Expr("MIN(client_ips.first_seen, excluded.first_seen)"),
+			"inbound":    gorm.Expr("CASE WHEN excluded.last_seen >= client_ips.last_seen THEN excluded.inbound ELSE client_ips.inbound END"),
 		}),
 	}).CreateInBatches(recs, 200).Error
 	if err != nil {
