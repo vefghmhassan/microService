@@ -50,7 +50,7 @@ export const useServerInbounds = (id: number) =>
 export const useServerChecks = (id: number) =>
   useQuery({ queryKey: keys.serverChecks(id), queryFn: () => get<CheckRun[]>(`/servers/${id}/checks`) })
 export const useServerLinks = (id: number, enabled = true) =>
-  useQuery({ queryKey: keys.serverLinks(id), queryFn: () => get<{ links: Link[]; clean_links?: Link[] | null; warning?: string }>(`/servers/${id}/links`), enabled })
+  useQuery({ queryKey: keys.serverLinks(id), queryFn: () => get<{ links: Link[] | null; clean_links?: Link[] | null; warning?: string }>(`/servers/${id}/links`), enabled, retry: false })
 export const useCleanIPs = (poll = false) =>
   useQuery({ queryKey: keys.cleanIPs, queryFn: () => get<CleanIPList>('/clean-ips'), refetchInterval: poll ? 5000 : false })
 export const useServerLive = (id: number, enabled: boolean) =>

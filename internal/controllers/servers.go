@@ -190,8 +190,22 @@ func (a *App) ServerLinks(c *fiber.Ctx) error {
 	if s.IsAWS() && (s.Status != models.ServerActive && s.Status != models.ServerFiltered) {
 		return errJSON(c, fiber.StatusConflict, "AWS panel is suspended")
 	}
-	if s.IsAWS() && s.AppliedHash == "" {
-		return c.JSON(fiber.Map{"links": []string{}, "warning": "ابتدا تمپلت AWS روی سرور اعمال شود"})
+	if s.IsAWS() {
+		c.Set(fiber.HeaderCacheControl, "no-store")
+		if s.XUIPort == 0 {
+			return errJSON(c, fiber.StatusConflict, "راه‌اندازی 3x-ui هنوز کامل نشده است")
+		}
+		ctx, cancel := context.WithTimeout(c.UserContext(), 15*time.Second)
+		defer cancel()
+		links, clean, warning, err := a.Orch.AWSConfigLinks(ctx, s)
+		if err != nil {
+			return errJSON(c, fiber.StatusBadGateway, err.Error())
+		}
+		resp := fiber.Map{"links": links, "clean_links": clean}
+		if warning != nil {
+			resp["warning"] = warning.Error()
+		}
+		return c.JSON(resp)
 	}
 	snap, err := orchestrator.LoadSnapshot(a.DB)
 	if err != nil {
@@ -219,6 +233,15 @@ func (a *App) TestServerConfigs(c *fiber.Ctx) error {
 	}
 	if s.XUIPort == 0 {
 		return errJSON(c, fiber.StatusBadRequest, "3x-ui روی این سرور نصب نیست")
+	}
+	if s.IsAWS() {
+		ctx, cancel := context.WithTimeout(c.UserContext(), 90*time.Second)
+		defer cancel()
+		results, err := a.Orch.TestAWSConfigs(ctx, s)
+		if err != nil {
+			return errJSON(c, fiber.StatusBadGateway, err.Error())
+		}
+		return c.JSON(results)
 	}
 	snap, err := orchestrator.LoadSnapshot(a.DB)
 	if err != nil {

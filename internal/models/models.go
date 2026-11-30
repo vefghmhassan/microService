@@ -229,6 +229,7 @@ type Server struct {
 	SSHPrivateKey   secret.String `json:"-"`
 	AWSIdentity     string        `gorm:"not null;default:'';uniqueIndex:idx_server_aws_identity,where:aws_identity <> ''" json:"-"`
 	AWSOperation    string        `gorm:"type:text" json:"-"`
+	AWSSetup        string        `gorm:"not null;default:''" json:"aws_setup,omitempty"`
 	AWSPublications string        `gorm:"type:text" json:"-"`
 	// LocationID is the placement entry the server was built for (0 = manual).
 	LocationID uint `gorm:"index" json:"location_id"`

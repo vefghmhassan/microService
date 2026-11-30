@@ -21,6 +21,7 @@ type Config struct {
 	JWTSecret                     []byte
 	MasterKey                     []byte
 	CookieSecure                  bool
+	PanelTrustedProxies           []netip.Prefix
 	ConnectionProbeTrustedProxies []netip.Prefix
 	// UpdaterURL is the updater sidecar (docker-compose service "updater").
 	UpdaterURL string
@@ -45,23 +46,18 @@ func Load() (*Config, error) {
 		CookieSecure:  strings.EqualFold(env("COOKIE_SECURE", "false"), "true"),
 		UpdaterURL:    strings.TrimRight(env("UPDATER_URL", "http://updater:8091"), "/"),
 	}
-	for _, item := range strings.FieldsFunc(os.Getenv("CONNECTION_PROBE_TRUSTED_PROXIES"), func(r rune) bool { return r == ',' || r == ' ' }) {
-		prefix, err := netip.ParsePrefix(item)
-		if addr, addrErr := netip.ParseAddr(item); addrErr == nil {
-			addr = addr.Unmap()
-			prefix, err = netip.PrefixFrom(addr, addr.BitLen()), nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("invalid CONNECTION_PROBE_TRUSTED_PROXIES entry: %w", err)
-		}
-		cfg.ConnectionProbeTrustedProxies = append(cfg.ConnectionProbeTrustedProxies, prefix)
+	var err error
+	if cfg.ConnectionProbeTrustedProxies, err = trustedProxies("CONNECTION_PROBE_TRUSTED_PROXIES"); err != nil {
+		return nil, err
+	}
+	if cfg.PanelTrustedProxies, err = trustedProxies("PANEL_TRUSTED_PROXIES"); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("data dir: %w", err)
 	}
 	cfg.DBPath = filepath.Join(cfg.DataDir, "microserver.db")
 
-	var err error
 	if cfg.JWTSecret, err = secretFromEnvOrFile("JWT_SECRET", filepath.Join(cfg.DataDir, "jwt.secret"), 32); err != nil {
 		return nil, err
 	}
@@ -77,6 +73,22 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("MASTER_KEY must be 32 bytes (64 hex chars), got %d bytes", len(cfg.MasterKey))
 	}
 	return cfg, nil
+}
+
+func trustedProxies(name string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, item := range strings.FieldsFunc(os.Getenv(name), func(r rune) bool { return r == ',' || r == ' ' }) {
+		prefix, err := netip.ParsePrefix(item)
+		if addr, addrErr := netip.ParseAddr(item); addrErr == nil {
+			addr = addr.Unmap()
+			prefix, err = netip.PrefixFrom(addr, addr.BitLen()), nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s entry: %w", name, err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 func env(key, def string) string {

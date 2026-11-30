@@ -249,6 +249,8 @@ export interface Server extends DNSFields {
   provider_account_id: number
   provider_account?: ProviderAccount
   provider_ref: string
+  ssh_user?: string
+  aws_setup?: 'discover' | 'install' | 'template'
   region: string
   plan: string
   image: string

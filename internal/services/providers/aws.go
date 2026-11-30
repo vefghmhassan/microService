@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,84 @@ type AWSLifecycle interface {
 	Stop(context.Context, string, string) error
 	Start(context.Context, string, string) error
 	Purge(context.Context, string, string) error
+}
+
+// AWSHostKeys retrieves SSH host fingerprints through the authenticated AWS API.
+type AWSHostKeys interface {
+	HostFingerprints(context.Context, string) ([]string, error)
+}
+
+var awsHostFingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+
+func ec2HostFingerprints(console string) []string {
+	const start = "-----BEGIN SSH HOST KEY FINGERPRINTS-----"
+	const end = "-----END SSH HOST KEY FINGERPRINTS-----"
+	_, last, ok := strings.Cut(console, start)
+	if !ok {
+		return nil
+	}
+	for strings.Contains(last, start) {
+		_, last, _ = strings.Cut(last, start)
+	}
+	block, _, ok := strings.Cut(last, end)
+	if !ok {
+		return nil
+	}
+	var fingerprints []string
+	for _, field := range strings.Fields(block) {
+		if awsHostFingerprint.MatchString(field) {
+			fingerprints = append(fingerprints, field)
+		}
+	}
+	return fingerprints
+}
+
+func (p *awsProvider) HostFingerprints(ctx context.Context, ref string) ([]string, error) {
+	cfg, id, err := p.target(ref)
+	if err != nil {
+		return nil, err
+	}
+	if p.typ == "aws_ec2" {
+		var result struct {
+			ID     string `xml:"instanceId"`
+			Output string `xml:"output"`
+		}
+		if err := ec2Query(ctx, cfg, "GetConsoleOutput", url.Values{"InstanceId": {id}}, &result); err != nil {
+			return nil, err
+		}
+		if result.ID != id {
+			return nil, errors.New("unexpected instance in EC2 console output")
+		}
+		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(result.Output))
+		if err != nil {
+			return nil, errors.New("invalid EC2 console output")
+		}
+		return ec2HostFingerprints(string(data)), nil
+	}
+	access, err := lightsail.NewFromConfig(cfg).GetInstanceAccessDetails(ctx, &lightsail.GetInstanceAccessDetailsInput{
+		InstanceName: aws.String(id), Protocol: lightsailtypes.InstanceAccessProtocolSsh,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if access.AccessDetails == nil || aws.ToString(access.AccessDetails.InstanceName) != id {
+		return nil, errors.New("unexpected instance in Lightsail access details")
+	}
+	var fingerprints []string
+	now := time.Now()
+	for _, key := range access.AccessDetails.HostKeys {
+		if (key.NotValidBefore != nil && key.NotValidBefore.After(now)) || (key.NotValidAfter != nil && !key.NotValidAfter.After(now)) {
+			continue
+		}
+		fp := strings.TrimRight(aws.ToString(key.FingerprintSHA256), "=")
+		if !strings.HasPrefix(fp, "SHA256:") {
+			fp = "SHA256:" + fp
+		}
+		if awsHostFingerprint.MatchString(fp) {
+			fingerprints = append(fingerprints, fp)
+		}
+	}
+	return fingerprints, nil
 }
 
 type awsProvider struct {

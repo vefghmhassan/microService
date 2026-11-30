@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,8 +81,8 @@ func dialUser(ctx context.Context, host string, port int, user string, signer ss
 			mu.Lock()
 			seen = got
 			mu.Unlock()
-			if knownHostKey != "" && knownHostKey != got && knownHostKey != ssh.FingerprintSHA256(key) {
-				return fmt.Errorf("host key changed for %s (expected %s)", host, knownHostKey)
+			if knownHostKey != "" && knownHostKey != got && !slices.Contains(strings.Split(knownHostKey, ","), ssh.FingerprintSHA256(key)) {
+				return fmt.Errorf("host key changed for %s", host)
 			}
 			return nil
 		},
@@ -155,6 +156,9 @@ func DialRetry(ctx context.Context, host string, port int, kp *Keypair, knownHos
 }
 
 func DialImported(ctx context.Context, host, user, privateKey, knownHostKey string, timeout time.Duration) (*Client, error) {
+	if knownHostKey == "" {
+		return nil, errors.New("SSH host fingerprint is required")
+	}
 	signer, err := ssh.ParsePrivateKey([]byte(privateKey))
 	if err != nil {
 		return nil, errors.New("invalid SSH private key or encrypted key")
@@ -172,7 +176,7 @@ func dialRetryUser(ctx context.Context, host string, port int, user string, sign
 			return c, nil
 		}
 		last = err
-		if strings.Contains(err.Error(), "host key changed") {
+		if strings.Contains(err.Error(), "host key changed") || strings.Contains(err.Error(), "unable to authenticate") {
 			return nil, err
 		}
 		select {

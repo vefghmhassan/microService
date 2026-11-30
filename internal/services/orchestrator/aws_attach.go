@@ -27,7 +27,42 @@ func (r awsSudoRemote) ReadFile(ctx context.Context, path string) (string, error
 	return r.Run(ctx, "cat "+sshx.ShellQuote(path), nil)
 }
 
-func (o *Orchestrator) AttachAWS(ctx context.Context, s *models.Server) error {
+func (o *Orchestrator) AttachAWS(ctx context.Context, s *models.Server, source string) (*models.Job, error) {
+	if err := o.prepareAWSAttachment(ctx, s); err != nil {
+		return nil, err
+	}
+	var job *models.Job
+	err := o.DB.Transaction(func(tx *gorm.DB) error {
+		var enabled int64
+		if err := tx.Model(&models.ProviderAccount{}).Where("id = ? AND enabled = ? AND updated_at = ?", s.ProviderAccount.ID, true, s.ProviderAccount.UpdatedAt).Count(&enabled).Error; err != nil {
+			return err
+		}
+		if enabled == 0 {
+			return errors.New("AWS account changed during attachment; try again")
+		}
+		if err := tx.Omit("ProviderAccount").Create(s).Error; err != nil {
+			return err
+		}
+		if s.Status != models.ServerStarting {
+			return nil
+		}
+		var err error
+		job, err = o.Engine.CreateQueued(tx, KindAWSPower, &s.ID, awsPowerParams{Action: "attach"}, source)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(err.Error(), "servers.aws_identity") {
+			return nil, ErrAWSRegistered
+		}
+		return nil, err
+	}
+	if job != nil {
+		o.Engine.Dispatch(job)
+	}
+	return job, nil
+}
+
+func (o *Orchestrator) prepareAWSAttachment(ctx context.Context, s *models.Server) error {
 	var acc models.ProviderAccount
 	if err := o.DB.First(&acc, s.ProviderAccountID).Error; err != nil {
 		return err
@@ -61,7 +96,7 @@ func (o *Orchestrator) AttachAWS(ctx context.Context, s *models.Server) error {
 	}
 	s.ProviderAccount = &acc
 	s.Region, s.IPv4, s.IPFamily = inst.Region, inst.IPv4, models.FamilyV4
-	s.Status, s.SyncStatus = models.ServerStopped, models.SyncPending
+	s.Status, s.SyncStatus, s.AWSSetup = models.ServerStopped, models.SyncPending, awsDiscoverPanel
 	if s.Name == "" {
 		s.Name = inst.Name
 	}
@@ -80,42 +115,32 @@ func (o *Orchestrator) AttachAWS(ctx context.Context, s *models.Server) error {
 		}
 	}
 	newIdentity(s, loc)
-	var counters []xui.Inbound
 	if inst.Status == "running" {
-		remote, key, err := o.Connect(ctx, s)
-		if err != nil {
-			return fmt.Errorf("SSH: %w", err)
+		if err := pinAWSHost(ctx, life, s); err != nil {
+			return err
 		}
-		defer remote.Close()
-		counters, err = o.PanelFor(s, remote).ListInbounds(ctx)
-		if err != nil {
-			return errors.New("could not read 3x-ui inbounds through SSH; check panel URL and API token")
-		}
-		s.SSHHostKey, s.Status, s.IPSince = key, models.ServerActive, timeNow()
+		s.Status = models.ServerStarting
 	} else {
 		s.IPv4 = ""
 	}
-	// Recheck the account under the writer lock so it cannot be attached
-	// after a purge has disabled it.
-	if err := o.DB.Transaction(func(tx *gorm.DB) error {
-		var enabled int64
-		if err := tx.Model(&models.ProviderAccount{}).Where("id = ? AND enabled = ? AND updated_at = ?", acc.ID, true, acc.UpdatedAt).Count(&enabled).Error; err != nil {
-			return err
-		}
-		if enabled == 0 {
-			return errors.New("AWS account changed during attachment; try again")
-		}
-		if err := tx.Omit("ProviderAccount").Create(s).Error; err != nil {
-			return err
-		}
-		return resetAWSStats(tx, s.ID, counters)
-	}); err != nil {
-		return err
-	}
-	if s.IPv4 != "" {
-		o.poolUse(s)
-	}
 	return nil
+}
+
+var ErrAWSHostFingerprint = errors.New("اثر انگشت SSH در AWS در دسترس نیست. اثر انگشت میزبان را از کنسول AWS بگیرید و در تنظیمات پیشرفته وارد کنید")
+
+func pinAWSHost(ctx context.Context, life providers.AWSLifecycle, s *models.Server) error {
+	if s.SSHHostKey != "" {
+		return nil
+	}
+	if source, ok := life.(providers.AWSHostKeys); ok {
+		lookup, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if pins, err := source.HostFingerprints(lookup, s.ProviderRef); err == nil && len(pins) > 0 {
+			s.SSHHostKey = strings.Join(pins, ",")
+			return nil
+		}
+	}
+	return ErrAWSHostFingerprint
 }
 
 func (o *Orchestrator) awsClient(acc *models.ProviderAccount) (providers.AWSLifecycle, error) {

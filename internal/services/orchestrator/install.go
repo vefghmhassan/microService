@@ -144,6 +144,19 @@ func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *mod
 	version = firstNonEmpty(version, s.WantPanelVer, o.Settings.Get(settings.XUIVersion))
 	if s.XUIPort == 0 {
 		s.XUIPort = int(randomInt(20000, 60000))
+		if s.IsAWS() {
+			snap, err := LoadSnapshot(o.DB)
+			if err != nil {
+				return err
+			}
+			used := make(map[int]bool)
+			for _, inbound := range snap.For(s).Inbounds {
+				used[inbound.Port] = inbound.Enabled
+			}
+			for used[s.XUIPort] {
+				s.XUIPort = int(randomInt(20000, 60000))
+			}
+		}
 		s.XUIBasePath = randomSuffix(8)
 		s.XUIUsername = "ms" + randomSuffix(4)
 		s.XUIPassword = secretString(randomSuffix(12))
@@ -162,11 +175,19 @@ func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *mod
 	script := InstallScript(o.Settings.Get(settings.XUIInstallURL), version, s.XUIUsername, pass, s.XUIPort, s.XUIBasePath)
 	installCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	if _, err := remote.Run(installCtx, "bash -c "+sshx.ShellQuote(script), func(line string) {
+	logLine := func(line string) {
 		if strings.TrimSpace(line) != "" {
 			r.Logf("out", "%s", line)
 		}
-	}); err != nil {
+	}
+	if s.IsAWS() {
+		// The installer can print its generated login and API token.
+		logLine = nil
+	}
+	if _, err := remote.Run(installCtx, "bash -c "+sshx.ShellQuote(script), logLine); err != nil {
+		if s.IsAWS() {
+			return fmt.Errorf("نصب 3x-ui ناموفق بود. دسترسی sudo و اتصال سرور به منبع نصب را بررسی کنید")
+		}
 		return fmt.Errorf("3x-ui install: %w", err)
 	}
 
@@ -216,13 +237,25 @@ func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *mod
 	}
 
 	s.PanelVersion = version
-	o.save(r, s, "xui_port", "xui_base_path", "xui_username", "xui_password", "xui_token", "xui_scheme", "panel_version")
+	columns := []string{"xui_port", "xui_base_path", "xui_username", "xui_password", "xui_token", "xui_scheme", "panel_version"}
+	if s.IsAWS() {
+		if err := o.DB.Model(s).Select(columns).Updates(s).Error; err != nil {
+			return err
+		}
+		r.PublishServer(s)
+	} else {
+		o.save(r, s, columns...)
+	}
 
+	return o.finishPanelInstall(ctx, r, s, remote)
+}
+
+func (o *Orchestrator) finishPanelInstall(ctx context.Context, r *jobs.Run, s *models.Server, remote Remote) error {
 	panel := o.PanelFor(s, remote)
 	if err := o.waitPanel(ctx, r, s, panel); err != nil {
 		return err
 	}
-	r.Info("3x-ui %s is up (xray %s)", version, s.XrayVersion)
+	r.Info("3x-ui %s is up (xray %s)", s.PanelVersion, s.XrayVersion)
 
 	// The panel's own subscription is set up after the template is applied
 	// (syncPanelPro), like pdnczone/3x-ui-pro-configs does on a panel.

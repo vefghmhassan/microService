@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +23,7 @@ func TestAWSProviderUsesTheExistingInstance(t *testing.T) {
 				name = "i-1234567890abcdef0"
 			}
 			state, ip := "running", "198.51.100.20"
+			const fingerprint = "SHA256:kpEa+rw/Uq3zxaYZN8KT501iBtJOIdHG52dFi66EEfQ"
 			var writes []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if typ == "aws_ec2" {
@@ -30,6 +32,14 @@ func TestAWSProviderUsesTheExistingInstance(t *testing.T) {
 						return
 					}
 					switch action := r.FormValue("Action"); action {
+					case "GetConsoleOutput":
+						if r.FormValue("InstanceId") != name {
+							t.Error("console output requested for the wrong EC2 instance")
+						}
+						output := "outside SSH block SHA256:L8l6pepcA7iqW/jBecQjVZClUrKY+o2cHLI0iHerbVc\n" +
+							"ec2: -----BEGIN SSH HOST KEY FINGERPRINTS-----\nec2: 256 " + fingerprint + " (ED25519)\n" +
+							"ec2: -----END SSH HOST KEY FINGERPRINTS-----"
+						fmt.Fprintf(w, "<GetConsoleOutputResponse><instanceId>%s</instanceId><output>%s</output></GetConsoleOutputResponse>", name, base64.StdEncoding.EncodeToString([]byte(output)))
 					case "DescribeInstances":
 						w.Header().Set("Content-Type", "text/xml")
 						fmt.Fprintf(w, `<DescribeInstancesResponse><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item><instanceId>%s</instanceId><instanceState><name>%s</name></instanceState><rootDeviceType>ebs</rootDeviceType><ipAddress>%s</ipAddress></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`, name, state, ip)
@@ -58,6 +68,8 @@ func TestAWSProviderUsesTheExistingInstance(t *testing.T) {
 				_, action, _ := strings.Cut(r.Header.Get("X-Amz-Target"), ".")
 				item := fmt.Sprintf(`{"name":%q,"arn":"arn:aws:lightsail:us-east-1:123456789012:Instance/id","state":{"name":%q},"publicIpAddress":%q,"isStaticIp":false}`, name, state, ip)
 				switch action {
+				case "GetInstanceAccessDetails":
+					fmt.Fprintf(w, `{"accessDetails":{"instanceName":%q,"hostKeys":[{"fingerprintSHA256":%q}]}}`, name, fingerprint)
 				case "GetInstances":
 					fmt.Fprint(w, `{"instances":[`+item+`]}`)
 				case "GetInstance":
@@ -86,6 +98,10 @@ func TestAWSProviderUsesTheExistingInstance(t *testing.T) {
 				t.Fatalf("existing = %+v, %v", instances, err)
 			}
 			original := instances[0]
+			pins, err := p.HostFingerprints(ctx, original.Ref)
+			if err != nil || !slices.Equal(pins, []string{fingerprint}) {
+				t.Fatalf("AWS host fingerprints = %v, %v", pins, err)
+			}
 			if err := p.Stop(ctx, original.Ref, "mismatched identity"); err == nil {
 				t.Fatal("wrong identity was allowed")
 			}

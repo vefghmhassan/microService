@@ -12,7 +12,9 @@ import (
 	"microserver/internal/models"
 	"microserver/internal/services/checker"
 	"microserver/internal/services/destination"
+	"microserver/internal/services/linkgen"
 	"microserver/internal/services/providers"
+	"microserver/internal/services/secret"
 	"microserver/internal/services/settings"
 	"microserver/internal/services/xui"
 )
@@ -24,9 +26,16 @@ type mockAWS struct {
 	operations []string
 	failStart  bool
 	failPurge  string
+	hostKeyErr error
 }
 
 func (m *mockAWS) Existing(context.Context, string) ([]providers.AWSInstance, error) { return nil, nil }
+func (m *mockAWS) HostFingerprints(context.Context, string) ([]string, error) {
+	if m.hostKeyErr != nil {
+		return nil, m.hostKeyErr
+	}
+	return []string{"SHA256:kpEa+rw/Uq3zxaYZN8KT501iBtJOIdHG52dFi66EEfQ"}, nil
+}
 func (m *mockAWS) Inspect(_ context.Context, ref string) (providers.AWSInstance, error) {
 	i, ok := m.instances[ref]
 	if !ok {
@@ -104,7 +113,14 @@ func setupAWS(t *testing.T, typ string) (*Orchestrator, *mockAWS, *fakePanel, *a
 	}
 	panel.inbounds = []xui.Inbound{{ID: 7, Port: 443, Enable: true, Up: 100, Down: 200}}
 	s := &models.Server{ProviderRef: "us-east-1/first", AWSIdentity: "arn:aws:123:first", ProviderAccountID: acc.ID, XUIPort: 2053}
-	if err := o.AttachAWS(context.Background(), s); err != nil {
+	job, err := o.AttachAWS(context.Background(), s, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+		t.Fatal(result.Error)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	return o, m, panel, dest, acc, s
@@ -331,8 +347,220 @@ func TestAWSAttachRejectsDuplicateAcrossAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := &models.Server{ProviderRef: s.ProviderRef, AWSIdentity: s.AWSIdentity, ProviderAccountID: other.ID, XUIPort: 2053}
-	if err := o.AttachAWS(context.Background(), candidate); !errors.Is(err, ErrAWSRegistered) {
+	if _, err := o.AttachAWS(context.Background(), candidate, "test"); !errors.Is(err, ErrAWSRegistered) {
 		t.Fatalf("attach twice: %v", err)
+	}
+}
+
+type awsSetupRemote struct {
+	fakeRemote
+	present  bool
+	installs int
+	legacy   bool
+}
+
+func (r *awsSetupRemote) Run(ctx context.Context, cmd string, logLine func(string)) (string, error) {
+	switch {
+	case strings.Contains(cmd, "command -v x-ui"):
+		if r.present {
+			return "present\n", nil
+		}
+		return "absent\n", nil
+	case strings.Contains(cmd, "XUI_NONINTERACTIVE=1"):
+		r.installs++
+		r.present = true
+		if logLine != nil {
+			logLine("test-install-token-must-not-be-logged")
+		}
+		return "test-install-token-must-not-be-logged", nil
+	case strings.Contains(cmd, "setting -show"):
+		return "Panel is secure with SSL\nport: 2053\nwebBasePath: /existing/\n", nil
+	case strings.Contains(cmd, "-tokenName microserver-"):
+		if r.legacy {
+			return "", errors.New("flag provided but not defined")
+		}
+		return "apiToken: mock-dedicated-token\n", nil
+	default:
+		return r.fakeRemote.Run(ctx, cmd, logLine)
+	}
+}
+
+func (r *awsSetupRemote) ReadFile(ctx context.Context, path string) (string, error) {
+	if !r.present {
+		return "", errors.New("not installed")
+	}
+	return r.fakeRemote.ReadFile(ctx, path)
+}
+
+func awsCandidate(cloud *mockAWS, acc *models.ProviderAccount, status string) *models.Server {
+	s := &models.Server{ProviderAccountID: acc.ID, ProviderRef: "us-east-1/second", AWSIdentity: "arn:aws:123:second"}
+	cloud.instances[s.ProviderRef] = providers.AWSInstance{Identity: s.AWSIdentity, Instance: providers.Instance{
+		Ref: s.ProviderRef, Name: "second", Region: "us-east-1", Status: status, IPv4: "198.51.100.40",
+	}}
+	return s
+}
+
+func TestAWSFirstStartInstallsAndResumesTemplateWithoutReinstall(t *testing.T) {
+	o, cloud, panel, _, acc, _ := setupAWS(t, "aws_ec2")
+	remote := &awsSetupRemote{}
+	o.Connect = func(context.Context, *models.Server) (Remote, string, error) {
+		return remote, "ssh-ed25519 HOSTKEY", nil
+	}
+	s := awsCandidate(cloud, acc, "stopped")
+	cloud.next = []string{"198.51.100.41"}
+	template := models.InboundTemplate{Remark: "AWS", Scope: InboundAWS, Family: models.FamilyBoth, Port: 443,
+		Protocol: "vless", Enabled: true, Settings: `{"clients":[{"id":"test-id","email":"demo"}]}`, StreamSettings: `{"network":"tcp","security":"none"}`}
+	if err := o.DB.Create(&template).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	job, err := o.AttachAWS(ctx, s, "test")
+	if err != nil || job != nil || s.Status != models.ServerStopped || remote.installs != 0 {
+		t.Fatalf("stopped attachment: state=%s job=%v error=%v installs=%d", s.Status, job, err, remote.installs)
+	}
+	job, err = o.QueueAWSPower(s, "start", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an unrelated inbound occupying the template's port on first boot.
+	if result := waitJob(t, o, job.ID); result.Status != models.JobFailed || !strings.Contains(result.Error, "unmanaged inbound") {
+		t.Fatalf("first start: %s %s", result.Status, result.Error)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil || s.Status != models.ServerAWSRecovery || s.AWSSetup != awsApplyTemplate || s.XUIPort != 31000 {
+		t.Fatalf("recovery checkpoint: %s %s %d, %v", s.Status, s.AWSSetup, s.XUIPort, err)
+	}
+	var leaked int64
+	o.DB.Model(&models.JobLog{}).Where("job_id = ? AND message LIKE ?", job.ID, "%test-install-token-must-not-be-logged%").Count(&leaked)
+	if leaked != 0 {
+		t.Fatal("installer output exposed a generated token")
+	}
+	panel.inbounds = nil
+	job, err = o.QueueAWSPower(s, "resume", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+		t.Fatal(result.Error)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil || s.Status != models.ServerActive || s.AWSSetup != "" || s.AppliedHash == "" {
+		t.Fatalf("finished setup: %s %s %q, %v", s.Status, s.AWSSetup, s.AppliedHash, err)
+	}
+	if remote.installs != 1 || !slices.Equal(cloud.operations, []string{"start"}) || len(panel.inbounds) != 1 || panel.inbounds[0].Remark != "[ms] AWS" {
+		t.Fatalf("unexpected setup side effects: installs=%d operations=%v inbounds=%d", remote.installs, cloud.operations, len(panel.inbounds))
+	}
+}
+
+func TestAWSAttachAdoptsPreinstalledPanel(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			o, cloud, panel, _, acc, _ := setupAWS(t, "aws_ec2")
+			remote := &awsSetupRemote{present: true, legacy: legacy}
+			o.Connect = func(context.Context, *models.Server) (Remote, string, error) {
+				return remote, "ssh-ed25519 HOSTKEY", nil
+			}
+			s := awsCandidate(cloud, acc, "running")
+			job, err := o.AttachAWS(context.Background(), s, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+				t.Fatal(result.Error)
+			}
+			if err := o.DB.First(s, s.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantToken := secret.String("mock-dedicated-token")
+			if legacy {
+				wantToken = "tok-admin"
+			}
+			if s.Status != models.ServerActive || s.XUIPort != 2053 || s.XUIScheme != "https" || s.XUIBasePath != "existing" || s.XUIToken != wantToken {
+				t.Fatalf("adopted panel: %s %d %s %s, dedicated token=%t", s.Status, s.XUIPort, s.XUIScheme, s.XUIBasePath, s.XUIToken == wantToken)
+			}
+			if remote.installs != 0 || len(panel.inbounds) != 1 || panel.inbounds[0].ID != 7 || s.AppliedHash != "" {
+				t.Fatal("existing panel was modified")
+			}
+		})
+	}
+}
+
+func TestAWSAttachRequiresVerifiedHostFingerprint(t *testing.T) {
+	o, cloud, _, _, acc, _ := setupAWS(t, "aws_ec2")
+	cloud.hostKeyErr = errors.New("GetConsoleOutput not authorized")
+	s := awsCandidate(cloud, acc, "running")
+	s.XUIPort = 2053
+	if _, err := o.AttachAWS(context.Background(), s, "test"); !errors.Is(err, ErrAWSHostFingerprint) || s.ID != 0 {
+		t.Fatalf("attachment without a verifiable host key: id=%d error=%v", s.ID, err)
+	}
+	s.SSHHostKey = "SHA256:kpEa+rw/Uq3zxaYZN8KT501iBtJOIdHG52dFi66EEfQ"
+	o.Connect = func(context.Context, *models.Server) (Remote, string, error) {
+		return nil, "", errors.New("host key changed")
+	}
+	job, err := o.AttachAWS(context.Background(), s, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobFailed || !strings.Contains(result.Error, "مطابقت ندارد") {
+		t.Fatalf("host key mismatch: %s %s", result.Status, result.Error)
+	}
+}
+
+func TestAWSCredentialsReplaceOnlyAfterSSHAuthentication(t *testing.T) {
+	o, _, _, _, _, s := setupAWS(t, "aws_ec2")
+	try := &models.Server{SSHUser: "ubuntu", SSHPrivateKey: "new-test-key"}
+	o.Connect = func(context.Context, *models.Server) (Remote, string, error) {
+		return nil, "", errors.New("unable to authenticate")
+	}
+	if err := o.UpdateAWSSSH(context.Background(), s.ID, try); err == nil {
+		t.Fatal("rejected SSH key was saved")
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil || s.SSHPrivateKey != "" {
+		t.Fatal("failed update changed the saved key")
+	}
+	o.Connect = func(_ context.Context, candidate *models.Server) (Remote, string, error) {
+		if candidate.SSHPrivateKey != try.SSHPrivateKey || candidate.SSHHostKey != "ssh-ed25519 HOSTKEY" {
+			t.Fatal("wrong login key or host pin used")
+		}
+		return &fakeRemote{}, candidate.SSHHostKey, nil
+	}
+	if err := o.UpdateAWSSSH(context.Background(), s.ID, try); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil || s.SSHPrivateKey != try.SSHPrivateKey || s.SSHUser != "ubuntu" {
+		t.Fatal("verified SSH key was not saved")
+	}
+	var stored string
+	o.DB.Raw("SELECT ssh_private_key FROM servers WHERE id = ?", s.ID).Scan(&stored)
+	if stored == "" || strings.Contains(stored, string(try.SSHPrivateKey)) {
+		t.Fatal("SSH key is not encrypted at rest")
+	}
+}
+
+func TestAWSLinksUseLiveClientsWithTemplateUploadDisabled(t *testing.T) {
+	o, _, panel, _, _, s := setupAWS(t, "aws_ec2")
+	if err := o.DB.Create(&models.InboundTemplate{Remark: "AWS", Scope: InboundAWS, Port: 443, Protocol: "vless", Enabled: true, Upload: false,
+		Settings: `{"clients":[{"id":"template-client","email":"template"}]}`, StreamSettings: `{"security":"none"}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	private, public, err := linkgen.X25519()
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel.inbounds = []xui.Inbound{{ID: 7, Port: 443, Remark: "[ms] AWS", Protocol: "vless", Enable: true,
+		Settings:       `{"clients":[{"id":"real-one","email":"one"},{"id":"real-two","email":"two"},{"id":"disabled-id","email":"off","enable":false},{"email":"broken"}]}`,
+		StreamSettings: xui.JSONText(fmt.Sprintf(`{"network":"tcp","security":"reality","realitySettings":{"privateKey":%q,"serverNames":["example.org"],"shortIds":["aabb"]}}`, private)),
+	}}
+	links, _, warning, err := o.AWSConfigLinks(context.Background(), s)
+	if err != nil || warning == nil || len(links) != 2 {
+		t.Fatalf("links=%d warning=%v error=%v", len(links), warning, err)
+	}
+	for _, link := range links {
+		if !strings.Contains(link.URL, "pbk="+public) || !strings.Contains(link.URL, "real-"+link.Email+"@") || strings.Contains(link.URL, private) {
+			t.Fatal("link did not use the live client and public Reality key")
+		}
+	}
+	results, err := o.TestAWSConfigs(context.Background(), s)
+	if err != nil || len(results) != 2 || !results[0].OK || !results[1].OK {
+		t.Fatalf("manual config tests: %+v, %v", results, err)
 	}
 }
 

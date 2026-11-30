@@ -49,6 +49,16 @@ func (e *Engine) OnFinish(f func(*models.Job)) { e.onFinish = append(e.onFinish,
 
 // Enqueue stores a job and schedules it.
 func (e *Engine) Enqueue(kind string, serverID *uint, params any, source string) (*models.Job, error) {
+	j, err := e.CreateQueued(e.db, kind, serverID, params, source)
+	if err != nil {
+		return nil, err
+	}
+	e.Dispatch(j)
+	return j, nil
+}
+
+// CreateQueued persists a job alongside its resource in the caller's transaction.
+func (e *Engine) CreateQueued(db *gorm.DB, kind string, serverID *uint, params any, source string) (*models.Job, error) {
 	if _, ok := e.handlers[kind]; !ok {
 		return nil, fmt.Errorf("unknown job kind %q", kind)
 	}
@@ -57,12 +67,16 @@ func (e *Engine) Enqueue(kind string, serverID *uint, params any, source string)
 		return nil, err
 	}
 	j := &models.Job{Kind: kind, Status: models.JobQueued, ServerID: serverID, Params: string(p), State: "{}", Source: source}
-	if err := e.db.Create(j).Error; err != nil {
+	if err := db.Create(j).Error; err != nil {
 		return nil, err
 	}
-	e.Broker.Publish(Event{Type: "job", JobID: j.ID, ServerID: serverID, Data: j})
-	e.queue <- j.ID
 	return j, nil
+}
+
+// Dispatch makes a persisted job runnable after its transaction commits.
+func (e *Engine) Dispatch(j *models.Job) {
+	e.Broker.Publish(Event{Type: "job", JobID: j.ID, ServerID: j.ServerID, Data: j})
+	e.queue <- j.ID
 }
 
 // Start resumes interrupted jobs and launches the workers.

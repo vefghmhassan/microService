@@ -65,7 +65,7 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
       {aws && server.provider_account?.enabled !== false && server.status === 'stopped' && (
         <Button type="primary" icon={<PlayCircleOutlined />} loading={run.isPending} onClick={() => run.mutate({ action: 'start' })}>روشن کردن</Button>
       )}
-      {aws && server.provider_account?.enabled !== false && server.status === 'aws_recovery' && (
+      {aws && server.provider_account?.enabled !== false && (server.status === 'aws_recovery' || (server.status === 'starting' && server.aws_setup)) && (
         <Button loading={run.isPending} onClick={() => run.mutate({ action: 'aws-resume' })}>ادامهٔ عملیات AWS</Button>
       )}
       {aws && awsAvailable && (

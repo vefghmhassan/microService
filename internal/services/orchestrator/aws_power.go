@@ -37,10 +37,14 @@ type awsOperation struct {
 }
 
 func (o *Orchestrator) awsLock(id uint) func() {
-	l, _ := o.awsServerLocks.LoadOrStore(id, &sync.Mutex{})
-	m := l.(*sync.Mutex)
+	m := o.awsMutex(id)
 	m.Lock()
 	return m.Unlock
+}
+
+func (o *Orchestrator) awsMutex(id uint) *sync.Mutex {
+	l, _ := o.awsServerLocks.LoadOrStore(id, &sync.Mutex{})
+	return l.(*sync.Mutex)
 }
 
 func (o *Orchestrator) QueueAWSPower(s *models.Server, action, source string) (*models.Job, error) {
@@ -119,6 +123,11 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 		return nil
 	}
 	switch p.Action {
+	case "attach":
+		if s.AWSSetup == "" || (op.JobID != 0 && op.JobID != r.Job.ID) {
+			return errors.New("there is no AWS attachment to initialize")
+		}
+		op = awsOperation{JobID: r.Job.ID, Action: "attach", Phase: "bootstrap"}
 	case "stop", "rotate", "traffic":
 		if op.JobID != r.Job.ID {
 			if op.Phase != "" && op.Phase != "complete" {
@@ -137,6 +146,9 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			}
 		}
 	case "resume":
+		if op.Phase == "" && s.AWSSetup != "" && s.Status == models.ServerStarting {
+			op = awsOperation{Action: "attach", Phase: "bootstrap"}
+		}
 		if op.Phase == "" || op.Phase == "complete" || op.Phase == "paused" {
 			return errors.New("there is no AWS operation to resume")
 		}
@@ -152,7 +164,7 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 	if op.Action == "stop" {
 		s.Status = models.ServerStopping
 	}
-	if op.Action == "start" {
+	if op.Action == "start" || op.Action == "attach" {
 		s.Status = models.ServerStarting
 	}
 	if err := o.checkpointAWS(o.DB, s, &op, "status", "last_error"); err != nil {
@@ -185,6 +197,8 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 	}
 	for {
 		switch op.Phase {
+		case "bootstrap":
+			return o.bootstrapAWS(ctx, r, s, life, &op)
 		case "suspend":
 			r.Step("suspend published AWS configs")
 			current, err := inspectAWS(ctx, life, s)
@@ -226,7 +240,11 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 				return err
 			}
 			op.Attempts++
-			if err := savePhase("verify"); err != nil {
+			phase := "verify"
+			if s.AWSSetup != "" {
+				phase = "bootstrap"
+			}
+			if err := savePhase(phase); err != nil {
 				return err
 			}
 		case "verify":

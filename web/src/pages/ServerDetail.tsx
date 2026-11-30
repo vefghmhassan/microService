@@ -16,6 +16,7 @@ import { ServerMarks } from '../components/ServerMarks'
 import { CopyText } from '../components/CopyText'
 import { HostBadge } from '../components/HostBadge'
 import { ServerActions } from '../components/ServerActions'
+import { AWSReplaceSSHModal } from '../components/AWSSSHFields'
 import { ProbeTable } from '../components/ProbeTable'
 import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
 import { CheckBadge, IPAge } from '../components/ServerCard'
@@ -33,17 +34,25 @@ export function ServerDetail() {
   const openJob = useOpenJob()
   const { data: s, isLoading } = useServer(id)
   const [tab, setTab] = useState('usage')
+  const [replaceSSHOpen, setReplaceSSHOpen] = useState(false)
 
   if (isLoading || !s) return <Skeleton active />
   const installed = s.xui_port > 0
+  const aws = isAWSServer(s)
 
   return (
     <>
       <PageHeader
         title={<Space><Button type="text" icon={<ArrowRightOutlined />} onClick={() => nav('/servers')} />{flagEmoji(s.country)} {s.name}</Space>}
         subtitle={<Space wrap><StatusTag map={serverStatus} value={s.status} /><ServerMarks server={s} /><ServerIP server={s} showV4 /><IPAge server={s} /><CheckBadge server={s} /></Space>}
-        extra={<ServerActions server={s} onJob={(j) => openJob(j.id)} />}
+        extra={<Space wrap>
+          {aws && s.provider_account?.enabled !== false && ['active', 'filtered', 'aws_recovery', 'error'].includes(s.status) && (
+            <Button onClick={() => setReplaceSSHOpen(true)}>جایگزینی کلید SSH</Button>
+          )}
+          <ServerActions server={s} onJob={(j) => openJob(j.id)} />
+        </Space>}
       />
+      {aws && <AWSReplaceSSHModal key={id} server={s} open={replaceSSHOpen} onClose={() => setReplaceSSHOpen(false)} />}
       {s.last_error && ['error', 'aws_recovery'].includes(s.status) && <Alert type="error" showIcon title="خطای آخرین عملیات" description={s.last_error} style={{ marginBottom: 16 }} />}
       <Tabs
         activeKey={tab}
@@ -53,7 +62,7 @@ export function ServerDetail() {
           { key: 'connection-quality', label: 'کیفیت اتصال اپراتورها', children: <ConnectionQualityTab key={id} id={id} active={tab === 'connection-quality'} /> },
           { key: 'overview', label: 'نمای کلی', children: <Overview id={id} installed={installed && awsPanelAvailable(s)} /> },
           { key: 'checks', label: 'چک‌های ایران', children: <Checks id={id} /> },
-          { key: 'links', label: 'کانفیگ‌ها', children: <Links id={id} active={tab === 'links' && awsPanelAvailable(s)} /> },
+          { key: 'links', label: 'کانفیگ‌ها', children: <Links id={id} active={tab === 'links'} available={awsPanelAvailable(s)} /> },
           { key: 'jobs', label: 'کارها', children: <ServerJobs id={id} /> },
         ]}
       />
@@ -266,10 +275,10 @@ function Checks({ id }: { id: number }) {
   )
 }
 
-function Links({ id, active }: { id: number; active: boolean }) {
-  const { data, isLoading } = useServerLinks(id, active)
-  const direct = data?.links ?? []
-  const clean = data?.clean_links ?? []
+function Links({ id, active, available }: { id: number; active: boolean; available: boolean }) {
+  const { data, error, isLoading, isFetching, refetch } = useServerLinks(id, active && available)
+  const direct = error ? [] : data?.links ?? []
+  const clean = error ? [] : data?.clean_links ?? []
   // QR browsing walks the direct links, then the clean-IP ones.
   const links = [...direct, ...clean]
   const [qr, setQr] = useState<number | null>(null)
@@ -280,6 +289,7 @@ function Links({ id, active }: { id: number; active: boolean }) {
   const testConfigs = useAction(() => post<ConfigTest[]>(`/servers/${id}/test-configs`), { onSuccess: setTests })
   const all = direct.map((l) => l.url).join('\n')
   const allClean = clean.map((l) => l.url).join('\n')
+  if (!available) return <Alert type="info" showIcon title="کانفیگ‌ها پس از آماده‌شدن پنل AWS در دسترس هستند" />
   return (
     <Flex vertical gap={12}>
       <Flex gap={8} wrap>
@@ -287,6 +297,8 @@ function Links({ id, active }: { id: number; active: boolean }) {
         <Button icon={<ExperimentOutlined />} loading={testConfigs.isPending} onClick={() => testConfigs.mutate()}>تست همه کانفیگ‌ها</Button>
         {all && <Typography.Text copyable={{ text: all, tooltips: ['کپی همه', 'کپی شد'] }}>کپی همه لینک‌ها</Typography.Text>}
       </Flex>
+      {error && <Alert type="error" showIcon title={error.message}
+        action={<Button size="small" loading={isFetching} onClick={() => refetch()}>تلاش دوباره</Button>} />}
       {data?.warning && <Alert type="warning" showIcon title={data.warning} />}
       {tests && (
         <Card size="small" title={`نتیجه تست: ${tests.filter((t) => t.ok).length} از ${tests.length} کار می‌کند`}

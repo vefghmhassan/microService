@@ -258,13 +258,74 @@ func Links(protocol, settingsJSON, streamJSON, host string, port int, remark str
 	return LinksVia(protocol, settingsJSON, streamJSON, host, "", port, remark)
 }
 
+// PanelLinksVia builds links from live panel settings, where client-only
+// fields can be missing and a single malformed client should not hide the rest.
+func PanelLinksVia(protocol, settingsJSON, streamJSON, host, sniHost string, port int, remark string) ([]Link, error) {
+	var settings, stream obj
+	if json.Unmarshal([]byte(settingsJSON), &settings) != nil || settings == nil {
+		return nil, errors.New("تنظیمات اینباند نامعتبر است")
+	}
+	enabled := clients(settings)
+	if len(enabled) == 0 {
+		return nil, nil
+	}
+	if strings.TrimSpace(streamJSON) == "" {
+		streamJSON = "{}"
+	}
+	if json.Unmarshal([]byte(streamJSON), &stream) != nil || stream == nil {
+		return nil, errors.New("تنظیمات ترنسپورت نامعتبر است")
+	}
+	if str(stream, "security") == "reality" && str(stream, "realitySettings", "settings", "publicKey") == "" {
+		reality := sub(stream, "realitySettings")
+		raw, err := base64.RawURLEncoding.DecodeString(str(reality, "privateKey"))
+		if err != nil || len(raw) != 32 {
+			return nil, errors.New("کلید عمومی Reality در دسترس نیست")
+		}
+		_, public, err := X25519From(raw)
+		if err != nil {
+			return nil, errors.New("ساخت کلید عمومی Reality ناموفق بود")
+		}
+		client, _ := reality["settings"].(obj)
+		if client == nil {
+			client = obj{}
+			reality["settings"] = client
+		}
+		client["publicKey"] = public
+	}
+	valid := make([]any, 0, len(enabled))
+	for _, c := range enabled {
+		var credential string
+		switch protocol {
+		case "vless", "vmess":
+			credential = str(c, "id")
+		case "trojan", "shadowsocks":
+			credential = str(c, "password")
+		case "hysteria":
+			credential = firstNonEmpty(str(c, "auth"), str(c, "password"))
+		default:
+			return nil, fmt.Errorf("ساخت لینک برای پروتکل %q پشتیبانی نمی‌شود", protocol)
+		}
+		if strings.TrimSpace(credential) != "" {
+			valid = append(valid, c)
+		}
+	}
+	settings["clients"] = valid
+	links, err := linksVia(protocol, settings, stream, host, sniHost, port, remark)
+	if missing := len(enabled) - len(valid); missing > 0 {
+		err = errors.Join(err, fmt.Errorf("اطلاعات اتصال %d کاربر کامل نیست", missing))
+	}
+	return links, err
+}
+
 // LinksVia is Links for an inbound reached through a CDN: the address may be
 // any edge IP, and sniHost (the server's hostname, when not empty) fills the
 // SNI, the ws/httpupgrade/xhttp Host and the gRPC authority the inbound does
 // not set itself, since the CDN routes by those.
 func LinksVia(protocol, settingsJSON, streamJSON, host, sniHost string, port int, remark string) ([]Link, error) {
-	settings := parse(settingsJSON)
-	stream := parse(streamJSON)
+	return linksVia(protocol, parse(settingsJSON), parse(streamJSON), host, sniHost, port, remark)
+}
+
+func linksVia(protocol string, settings, stream obj, host, sniHost string, port int, remark string) ([]Link, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	// A TLS inbound without its own serverName is reached by the hostname
 	// the link points at; with a bare IP there is nothing to send.

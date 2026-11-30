@@ -58,6 +58,7 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Get("/servers", a.ListServers)
 	p.Post("/servers", a.CreateServer)
 	p.Post("/servers/attach-aws", a.AttachAWS)
+	p.Put("/servers/:id/aws-ssh", a.UpdateAWSSSH)
 	p.Post("/servers/:id/stop", a.AWSPower("stop"))
 	p.Post("/servers/:id/start", a.AWSPower("start"))
 	p.Post("/servers/:id/aws-resume", a.AWSPower("resume"))

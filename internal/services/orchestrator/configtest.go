@@ -145,7 +145,10 @@ func clientOutbound(l testLink, tag string) (proxy, fragment map[string]any, err
 // each. snap is narrowed to s by For, with Clean set to the clean IPs to try
 // the first clean-IP CDN inbound through.
 func TestConfigs(ctx context.Context, remote Remote, snap *Snapshot, s *models.Server) ([]ConfigTest, error) {
-	links := configTestLinks(snap, s)
+	return runConfigTests(ctx, remote, configTestLinks(snap, s))
+}
+
+func runConfigTests(ctx context.Context, remote Remote, links []testLink) ([]ConfigTest, error) {
 	if len(links) == 0 {
 		return nil, errors.New("this server has no config to test")
 	}
