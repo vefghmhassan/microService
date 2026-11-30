@@ -1,12 +1,16 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"microserver/internal/jobs"
 	"microserver/internal/models"
+	"microserver/internal/services/orchestrator"
 	"microserver/internal/services/settings"
 )
 
@@ -39,6 +43,33 @@ func TestInboundOnReservedPanelPortsIsRefused(t *testing.T) {
 	a.DB.Model(&models.InboundTemplate{}).Where("port = 2443").Count(&n)
 	if n != 1 {
 		t.Fatal("not saved")
+	}
+}
+
+func TestAWSUploadToggleQueuesPublicationWithoutSync(t *testing.T) {
+	a, app := subApp(t)
+	a.Engine = jobs.NewEngine(a.DB, 1)
+	a.Engine.Register(orchestrator.KindAWSPublishAll, func(context.Context, *jobs.Run) error { return nil })
+	app.Put("/template/inbounds/:id/aws-upload", a.UpdateAWSInboundUpload)
+	inbound := models.InboundTemplate{Scope: orchestrator.InboundAWS, Remark: "aws", Family: models.FamilyV4, Protocol: "vless", Port: 443, Enabled: true,
+		Settings: `{"clients":[{"id":"template-id"}]}`}
+	if err := a.DB.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/template/inbounds/%d/aws-upload", inbound.ID)
+	status, body := call(t, app, "PUT", path, `{"upload":true}`)
+	var resp struct{ Job models.Job }
+	if status != 200 || json.Unmarshal([]byte(body), &resp) != nil || resp.Job.Kind != orchestrator.KindAWSPublishAll {
+		t.Fatalf("upload enable: status=%d job=%s", status, resp.Job.Kind)
+	}
+	var got models.InboundTemplate
+	if err := a.DB.First(&got, inbound.ID).Error; err != nil || !got.Upload || got.Settings != inbound.Settings {
+		t.Fatalf("upload policy update changed the inbound configuration: %v", err)
+	}
+	status, body = call(t, app, "PUT", path, `{"upload":false}`)
+	resp.Job = models.Job{}
+	if status != 200 || json.Unmarshal([]byte(body), &resp) != nil || resp.Job.ID != 0 {
+		t.Fatalf("upload disable unexpectedly queued work: status=%d job=%d", status, resp.Job.ID)
 	}
 }
 

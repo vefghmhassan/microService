@@ -181,6 +181,7 @@ function DNSPart({ xray, family }: { xray: XrayTemplate; family: IPFamily }) {
 }
 
 function Inbounds({ list, all, servers, family, scope }: { list: InboundTemplate[]; all: InboundTemplate[]; servers: TemplateResponse['servers']; family: IPFamily; scope: InboundScope }) {
+  const openJob = useOpenJob()
   const [editing, setEditing] = useState<InboundTemplate | 'new' | null>(null)
   const [initial, setInitial] = useState<Partial<InboundTemplate>>()
   const [presets, setPresets] = useState(false)
@@ -243,6 +244,9 @@ function Inbounds({ list, all, servers, family, scope }: { list: InboundTemplate
   }, { success: 'کانفیگ‌های Pro اضافه شد و روی سرورها اعمال می‌شود', invalidate: [keys.template, keys.servers], onSuccess: () => setPro(false) })
   const remove = useAction((id: number) => del(`/template/inbounds/${id}`), { success: 'حذف شد', invalidate: [keys.template, keys.servers] })
   const toggle = useAction((t: InboundTemplate) => put(`/template/inbounds/${t.id}`, { ...t, enabled: !t.enabled }), { invalidate: [keys.template, keys.servers] })
+  const toggleAWSUpload = useAction((t: InboundTemplate) => put<{ job?: Job }>(`/template/inbounds/${t.id}/aws-upload`, { upload: !t.upload }), {
+    invalidate: [keys.template, keys.servers, ['jobs']], onSuccess: (r) => { if (r.job) openJob(r.job.id) },
+  })
   return (
     <>
       <Flex justify="end" style={{ marginBottom: 12 }}>
@@ -267,7 +271,10 @@ function Inbounds({ list, all, servers, family, scope }: { list: InboundTemplate
           { title: 'پورت', dataIndex: 'port' },
           { title: 'ترنسپورت', render: (_, t) => { try { const s = JSON.parse(t.stream_settings || '{}'); return `${s.network ?? 'tcp'} / ${s.security ?? 'none'}` } catch { return '—' } } },
           { title: 'کاربران', render: (_, t) => { try { return JSON.parse(t.settings || '{}').clients?.length ?? 0 } catch { return 0 } } },
-          { title: 'بارگذاری', dataIndex: 'upload', render: (u: boolean) => (u ? 'بله' : 'خیر') },
+          { title: 'بارگذاری', dataIndex: 'upload', render: (u: boolean, t) => scope === 'aws' ? (
+            <Switch size="small" checked={u} aria-label={`بارگذاری خودکار ${t.remark} در vpn-pannel`}
+              loading={toggleAWSUpload.isPending && toggleAWSUpload.variables?.id === t.id} onChange={() => toggleAWSUpload.mutate(t)} />
+          ) : (u ? 'بله' : 'خیر') },
           { title: 'فعال', dataIndex: 'enabled', render: (_, t) => <Switch size="small" checked={t.enabled} loading={toggle.isPending && toggle.variables?.id === t.id} onChange={() => toggle.mutate(t)} /> },
           {
             title: '', width: 150, render: (_, t) => (

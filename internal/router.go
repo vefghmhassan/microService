@@ -159,6 +159,7 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Put("/template/xray", a.PutXrayTemplate)
 	p.Post("/template/inbounds", a.CreateInbound)
 	p.Put("/template/inbounds/:id", a.UpdateInbound)
+	p.Put("/template/inbounds/:id/aws-upload", a.UpdateAWSInboundUpload)
 	p.Delete("/template/inbounds/:id", a.DeleteInbound)
 	p.Get("/template/inbounds/:id/links", a.InboundLinks)
 	p.Get("/template/x25519", a.NewX25519)

@@ -564,6 +564,105 @@ func TestAWSLinksUseLiveClientsWithTemplateUploadDisabled(t *testing.T) {
 	}
 }
 
+func TestAWSFirstUploadUsesOnlyOptedInLiveInbounds(t *testing.T) {
+	o, cloud, panel, dest, acc, original := setupAWS(t, "aws_ec2")
+	if err := o.DB.Model(original).Update("status", models.ServerStopped).Error; err != nil {
+		t.Fatal(err)
+	}
+	entry := models.InboundTemplate{Remark: "aws", Scope: InboundAWS, Family: models.FamilyBoth, Port: 443, Protocol: "vless", Enabled: true, Upload: true,
+		Settings: `{"clients":[{"id":"template-id","email":"template"}]}`, StreamSettings: `{"network":"tcp","security":"none"}`}
+	if err := o.DB.Create(&entry).Error; err != nil {
+		t.Fatal(err)
+	}
+	panel.inbounds = []xui.Inbound{
+		{ID: 7, Port: 443, Remark: "aws", Protocol: "vless", Enable: true,
+			Settings: `{"clients":[{"id":"real-one","email":"one"},{"id":"real-two","email":"two"},{"id":"disabled","enable":false}]}`, StreamSettings: `{"network":"tcp","security":"none"}`},
+		{ID: 8, Port: 8443, Remark: "private", Protocol: "vless", Enable: true,
+			Settings: `{"clients":[{"id":"private-id","email":"other"}]}`, StreamSettings: `{"network":"tcp","security":"none"}`},
+	}
+	s := awsCandidate(cloud, acc, "running")
+	s.XUIPort = 2053
+	job, err := o.AttachAWS(context.Background(), s, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+		t.Fatal(result.Error)
+	}
+	var first models.Job
+	if err := o.DB.Where("kind = ? AND server_id = ?", KindUpload, s.ID).First(&first).Error; err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, first.ID); result.Status != models.JobDone {
+		t.Fatal(result.Error)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil || s.AppliedHash != "" || s.UploadedAt == nil || !splitIDs(s.UploadedInbounds)[entry.ID] {
+		t.Fatalf("completed activation and upload: applied=%q uploaded=%t tracked=%q err=%v", s.AppliedHash, s.UploadedAt != nil, s.UploadedInbounds, err)
+	}
+	if len(dest.uploads) != 1 || len(dest.uploads[0]) != 2 || !strings.Contains(dest.uploads[0][0], "real-one@") || !strings.Contains(dest.uploads[0][1], "real-two@") {
+		t.Fatal("automatic upload did not select the two opted-in live clients")
+	}
+	job, err = o.Engine.Enqueue(KindAWSPublishAll, nil, struct{}{}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+		t.Fatal(result.Error)
+	}
+	var uploads int64
+	if err := o.DB.Model(&models.Job{}).Where("kind = ? AND server_id = ?", KindUpload, s.ID).Count(&uploads).Error; err != nil || uploads != 1 {
+		t.Fatalf("automatic upload was queued again: jobs=%d err=%v", uploads, err)
+	}
+}
+
+func TestAWSPublicationPolicyQueuesExistingEligibleServer(t *testing.T) {
+	o, _, panel, dest, _, s := setupAWS(t, "aws_ec2")
+	entry := models.InboundTemplate{Remark: "aws", Scope: InboundAWS, Family: models.FamilyBoth, Port: 443, Protocol: "vless", Enabled: true}
+	if err := o.DB.Create(&entry).Error; err != nil {
+		t.Fatal(err)
+	}
+	panel.inbounds = []xui.Inbound{{ID: 7, Port: 443, Remark: "[ms] aws", Protocol: "vless", Enable: true,
+		Settings: `{"clients":[{"id":"live-id","email":"live"}]}`, StreamSettings: `{"network":"tcp","security":"none"}`}}
+	check := func() {
+		t.Helper()
+		job, err := o.Engine.Enqueue(KindAWSPublishAll, nil, struct{}{}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+			t.Fatal(result.Error)
+		}
+	}
+	check()
+	if len(dest.uploads) != 0 {
+		t.Fatal("published with the inbound upload flag off")
+	}
+	if err := o.DB.Model(&entry).Update("upload", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Settings.Set(map[string]string{settings.VPNPanelAuto: "false"}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if len(dest.uploads) != 0 {
+		t.Fatal("published with automatic uploads off")
+	}
+	if err := o.Settings.Set(map[string]string{settings.VPNPanelAuto: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	var job models.Job
+	if err := o.DB.Where("kind = ? AND server_id = ?", KindUpload, s.ID).First(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+		t.Fatal(result.Error)
+	}
+	if len(dest.uploads) != 1 || len(dest.uploads[0]) != 1 || !strings.Contains(dest.uploads[0][0], "live-id@") || len(panel.inbounds) != 1 || panel.inbounds[0].ID != 7 {
+		t.Fatal("existing AWS publication did not preserve and use the live inbound")
+	}
+}
+
 func TestAWSTrafficCounterRestartsAndInboundReplacement(t *testing.T) {
 	prev := models.InboundStat{ID: 1, AWSInboundID: 4, RawUp: 100, RawDown: 200}
 	up, down := awsCounterDelta(prev, xui.Inbound{ID: 4, Up: 10, Down: 240})

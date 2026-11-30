@@ -18,6 +18,7 @@ import (
 	"microserver/internal/services/destination"
 	"microserver/internal/services/orchestrator"
 	"microserver/internal/services/providers"
+	"microserver/internal/services/settings"
 	"microserver/internal/version"
 )
 
@@ -252,8 +253,14 @@ func (a *App) PutSettings(c *fiber.Ctx) error {
 	if err := c.BodyParser(&in); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, "invalid body")
 	}
+	wasAutoUpload := a.Settings.Bool(settings.VPNPanelAuto)
 	if err := a.Settings.Set(in); err != nil {
 		return err
+	}
+	if !wasAutoUpload && a.Settings.Bool(settings.VPNPanelAuto) {
+		if _, err := a.Engine.Enqueue(orchestrator.KindAWSPublishAll, nil, struct{}{}, source(c)); err != nil {
+			return err
+		}
 	}
 	return c.JSON(a.Settings.Public())
 }

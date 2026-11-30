@@ -151,17 +151,24 @@ func jsonKey(m map[string]any, k string) string {
 }
 
 func (a *App) afterTemplateChange(c *fiber.Ctx, sync bool, scope ...string) error {
+	if !sync {
+		return a.templateChangeResponse(c, "", nil)
+	}
+	p := map[string]string{}
+	if len(scope) > 0 {
+		p["scope"] = scope[0]
+	}
+	return a.templateChangeResponse(c, orchestrator.KindSyncAll, p)
+}
+
+func (a *App) templateChangeResponse(c *fiber.Ctx, jobKind string, params any) error {
 	snap, err := orchestrator.BumpTemplate(a.DB)
 	if err != nil {
 		return err
 	}
 	resp := fiber.Map{"version": snap.Xray.Version, "hash": snap.Hash, "hash_v6": snap.HashV6, "hash_aws": snap.HashAWS}
-	if sync {
-		p := map[string]string{}
-		if len(scope) > 0 {
-			p["scope"] = scope[0]
-		}
-		j, err := a.Engine.Enqueue(orchestrator.KindSyncAll, nil, p, source(c))
+	if jobKind != "" {
+		j, err := a.Engine.Enqueue(jobKind, nil, params, source(c))
 		if err != nil {
 			return err
 		}
@@ -200,6 +207,7 @@ var protocols = map[string]bool{"vless": true, "vmess": true, "trojan": true, "s
 var addonProtocols = map[string]bool{"vless": true, "vmess": true, "trojan": true, "shadowsocks": true, "hysteria": true}
 
 func (a *App) saveInbound(c *fiber.Ctx, t *models.InboundTemplate) error {
+	before := *t
 	var in inboundInput
 	if err := c.BodyParser(&in); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, "invalid body")
@@ -338,7 +346,39 @@ func (a *App) saveInbound(c *fiber.Ctx, t *models.InboundTemplate) error {
 	if t.AddonID != 0 {
 		return a.afterAddonChange(c, t.AddonID, in.Sync)
 	}
+	if before.ID != 0 && t.Scope == orchestrator.InboundAWS && t.Upload && (before.Upload != t.Upload || before.UploadJSON != t.UploadJSON) {
+		before.Upload, before.UploadJSON, before.UpdatedAt = t.Upload, t.UploadJSON, t.UpdatedAt
+		if !in.Sync || before == *t {
+			return a.templateChangeResponse(c, orchestrator.KindAWSPublishAll, struct{}{})
+		}
+	}
 	return a.afterTemplateChange(c, in.Sync, t.Scope)
+}
+
+// UpdateAWSInboundUpload changes the destination policy without applying the
+// shared inbound settings to the live 3x-ui panel.
+func (a *App) UpdateAWSInboundUpload(c *fiber.Ctx) error {
+	id, err := idParam(c)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Upload *bool `json:"upload"`
+	}
+	if err := c.BodyParser(&in); err != nil || in.Upload == nil {
+		return errJSON(c, fiber.StatusBadRequest, "وضعیت بارگذاری لازم است")
+	}
+	res := a.DB.Model(&models.InboundTemplate{}).Where("id = ? AND scope = ? AND addon_id = 0", id, orchestrator.InboundAWS).Update("upload", *in.Upload)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errJSON(c, fiber.StatusNotFound, "اینباند تمپلیت AWS پیدا نشد")
+	}
+	if !*in.Upload {
+		return a.templateChangeResponse(c, "", nil)
+	}
+	return a.templateChangeResponse(c, orchestrator.KindAWSPublishAll, struct{}{})
 }
 
 func sanitize(s string) string {

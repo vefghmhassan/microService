@@ -327,6 +327,7 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 				return err
 			}
 			r.PublishServer(s)
+			o.queueAWSFirstUpload(r, s)
 			if s.Role == models.RoleNode && s.AppliedHash != "" {
 				if _, err := o.Engine.Enqueue(KindNodeJoin, &s.ID, struct{}{}, r.Job.Source); err != nil {
 					r.Logf("warn", "node: %v", err)

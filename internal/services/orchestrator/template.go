@@ -440,6 +440,12 @@ func orDefault(s, def string) string {
 // JSON conversion that fails falls back to the plain link and is reported in
 // the returned error.
 func UploadEntries(snap *Snapshot, host string) ([]string, error) {
+	return uploadEntries(snap, host, linkgen.LinksVia)
+}
+
+type inboundLinks func(protocol, settings, stream, host, sni string, port int, remark string) ([]linkgen.Link, error)
+
+func uploadEntries(snap *Snapshot, host string, linksVia inboundLinks) ([]string, error) {
 	var out []string
 	var errs []error
 	add := func(t models.InboundTemplate, ls []linkgen.Link) {
@@ -460,17 +466,19 @@ func UploadEntries(snap *Snapshot, host string) ([]string, error) {
 			continue
 		}
 		addr, sni := snap.target(t, host)
-		ls, err := linkgen.LinksVia(t.Protocol, t.Settings, t.StreamSettings, addr, sni, t.Port, t.Remark)
+		ls, err := linksVia(t.Protocol, t.Settings, t.StreamSettings, addr, sni, t.Port, t.Remark)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", t.Remark, err))
-			continue
+			if len(ls) == 0 {
+				continue
+			}
 		}
 		add(t, ls)
-		if cl, err := snap.cleanLinks(t); err != nil {
+		cl, err := snap.cleanLinksWith(t, linksVia)
+		if err != nil {
 			errs = append(errs, err)
-		} else {
-			add(t, cl)
 		}
+		add(t, cl)
 	}
 	return out, errors.Join(errs...)
 }
@@ -479,17 +487,21 @@ func UploadEntries(snap *Snapshot, host string) ([]string, error) {
 // Cloudflare address in snap.Clean, with the server's orange name as
 // SNI/Host so Cloudflare still routes them here.
 func (snap *Snapshot) cleanLinks(t models.InboundTemplate) ([]linkgen.Link, error) {
+	return snap.cleanLinksWith(t, linkgen.LinksVia)
+}
+
+func (snap *Snapshot) cleanLinksWith(t models.InboundTemplate, linksVia inboundLinks) ([]linkgen.Link, error) {
 	if t.AddonID == 0 || !t.CleanIPs || t.Route != models.RouteCDN || snap.CDNHost == "" {
 		return nil, nil
 	}
 	var out []linkgen.Link
 	for _, ip := range snap.Clean {
 		remark := strings.Join(strings.Fields(t.Remark+" "+ip.Operator+" "+ip.Address), " ")
-		ls, err := linkgen.LinksVia(t.Protocol, t.Settings, t.StreamSettings, ip.Address, snap.CDNHost, t.Port, remark)
+		ls, err := linksVia(t.Protocol, t.Settings, t.StreamSettings, ip.Address, snap.CDNHost, t.Port, remark)
+		out = append(out, ls...)
 		if err != nil {
 			return out, fmt.Errorf("%s: %w", t.Remark, err)
 		}
-		out = append(out, ls...)
 	}
 	return out, nil
 }

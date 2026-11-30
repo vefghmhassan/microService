@@ -121,16 +121,32 @@ func (o *Orchestrator) bootstrapAWS(ctx context.Context, r *jobs.Run, s *models.
 	}
 	s.AWSSetup, s.Status, s.LastError, s.IPSince = "", models.ServerActive, "", timeNow()
 	op.Phase = "complete"
+	firstUpload, err := o.awsFirstUploadPending(s)
+	if err != nil {
+		r.Logf("warn", "vpn-pannel: %v", err)
+	}
+	var uploadJob *models.Job
 	if err := o.DB.Transaction(func(tx *gorm.DB) error {
 		if err := resetAWSStats(tx, s.ID, counters); err != nil {
 			return err
 		}
-		return o.checkpointAWS(tx, s, op, "aws_setup", "status", "last_error", "ip_since")
+		if err := o.checkpointAWS(tx, s, op, "aws_setup", "status", "last_error", "ip_since"); err != nil {
+			return err
+		}
+		if firstUpload {
+			var err error
+			uploadJob, err = o.Engine.CreateQueued(tx, KindUpload, &s.ID, uploadParams{AWSPolicy: true}, "auto")
+			return err
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
 	o.poolUse(s)
 	r.PublishServer(s)
+	if uploadJob != nil {
+		o.Engine.Dispatch(uploadJob)
+	}
 	o.QueueSmartSync(false)
 	o.QueueNodeSync()
 	return nil

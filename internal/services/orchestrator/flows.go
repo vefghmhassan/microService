@@ -16,6 +16,7 @@ import (
 	"microserver/internal/services/checker"
 	"microserver/internal/services/cleanip"
 	"microserver/internal/services/destination"
+	"microserver/internal/services/linkgen"
 	"microserver/internal/services/providers"
 	"microserver/internal/services/settings"
 	"microserver/internal/services/sshx"
@@ -930,6 +931,7 @@ func (o *Orchestrator) sync(ctx context.Context, r *jobs.Run) error {
 		o.save(r, s, "sync_status")
 		return fmt.Errorf("vpn-pannel: %w", err)
 	}
+	o.queueAWSFirstUpload(r, s)
 	if s.IsAWS() && s.Role == models.RoleNode && s.NodeID == 0 {
 		return o.nodeJoin(ctx, r, s, remote)
 	}
@@ -967,15 +969,18 @@ func (o *Orchestrator) syncAll(ctx context.Context, r *jobs.Run) error {
 // ---- upload ----
 
 func (o *Orchestrator) upload(ctx context.Context, r *jobs.Run) error {
-	var p struct {
-		BaseName string `json:"base_name"`
-	}
+	var p uploadParams
 	_ = r.Params(&p)
 	s, err := o.loadServer(r)
 	if err != nil {
 		return err
 	}
-	if s.IsAWS() && !awsCanUsePanel(s) {
+	if p.AWSPolicy {
+		pending, err := o.awsFirstUploadPending(s)
+		if err != nil || !pending {
+			return err
+		}
+	} else if s.IsAWS() && !awsCanUsePanel(s) {
 		return errors.New("AWS panel is suspended")
 	}
 	return o.uploadLinks(ctx, r, s, p.BaseName, nil)
@@ -1005,9 +1010,6 @@ func AdsBaseName(base string, ads, both bool) string {
 // uploadTo sends the server's links to each of dests. It fails only when
 // none of them took the upload.
 func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Server, baseName string, dests []NamedDest, only map[uint]bool) error {
-	if s.IsAWS() && s.AppliedHash == "" {
-		return errors.New("sync the AWS template before publication")
-	}
 	snap, err := LoadSnapshot(o.DB)
 	if err != nil {
 		return err
@@ -1024,6 +1026,9 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 		}
 		us.Inbounds = keep
 	}
+	if s.IsAWS() && len(uploadIDs(us)) == 0 {
+		return errors.New("در تمپلیت مشترک AWS، «بارگذاری» را برای اینباند فعال این سرور روشن کنید")
+	}
 	var urls []string
 	if o.locationPanelJSON(s) {
 		// The location sends the panel's own JSON configs; no fallback to
@@ -1033,12 +1038,23 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 			return fmt.Errorf("panel JSON configs: %w", err)
 		}
 	} else {
-		urls, err = UploadEntries(us, LinkHost(s))
+		if s.IsAWS() {
+			us, err = o.awsLiveUploadSnapshot(ctx, us, s)
+			if err != nil {
+				return err
+			}
+			urls, err = uploadEntries(us, LinkHost(s), linkgen.PanelLinksVia)
+		} else {
+			urls, err = UploadEntries(us, LinkHost(s))
+		}
 		if err != nil {
 			r.Logf("warn", "some links could not be built: %v", err)
 		}
 	}
 	if len(urls) == 0 {
+		if s.IsAWS() {
+			return errors.New("در 3x-ui کانفیگ فعالی برای اینباندهای انتخاب‌شدهٔ AWS پیدا نشد")
+		}
 		if only != nil {
 			return errors.New("no inbound marked for upload passed the config test")
 		}
@@ -1308,6 +1324,7 @@ func (o *Orchestrator) check(ctx context.Context, r *jobs.Run) error {
 	case checker.Healthy:
 		if s.Status == models.ServerFiltered {
 			o.setStatus(r, s, models.ServerActive)
+			o.queueAWSFirstUpload(r, s)
 			o.notify("✅ سرور %s (%s) دوباره در دسترس است", s.Name, s.PublicIP())
 		}
 	}
