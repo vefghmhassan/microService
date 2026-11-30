@@ -54,6 +54,9 @@ func (a *App) view(acc *models.ProviderAccount) providerView {
 	if d, ok := descriptor(acc.Type); ok {
 		v.Capabilities = d.Capabilities
 	}
+	if acc.Type == "aws_lightsail" && acc.LightsailStaticIPRotation {
+		v.Capabilities.RotateMethod = providers.RotateLightsailStaticIP
+	}
 	a.DB.Model(&models.Server{}).Where("provider_account_id = ? AND status <> ?", acc.ID, models.ServerDeleted).Count(&v.ServerCount)
 	return v
 }
@@ -75,14 +78,15 @@ func (a *App) ListProviders(c *fiber.Ctx) error {
 }
 
 type providerInput struct {
-	Name          string            `json:"name"`
-	Type          string            `json:"type"`
-	Credentials   map[string]string `json:"credentials"`
-	DefaultRegion string            `json:"default_region"`
-	DefaultPlan   string            `json:"default_plan"`
-	DefaultImage  string            `json:"default_image"`
-	Country       string            `json:"country"`
-	Enabled       *bool             `json:"enabled"`
+	Name                      string            `json:"name"`
+	Type                      string            `json:"type"`
+	Credentials               map[string]string `json:"credentials"`
+	DefaultRegion             string            `json:"default_region"`
+	DefaultPlan               string            `json:"default_plan"`
+	DefaultImage              string            `json:"default_image"`
+	Country                   string            `json:"country"`
+	Enabled                   *bool             `json:"enabled"`
+	LightsailStaticIPRotation *bool             `json:"lightsail_static_ip_rotation"`
 }
 
 func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
@@ -108,6 +112,12 @@ func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
 
 	if in.Enabled != nil {
 		acc.Enabled = *in.Enabled
+	}
+	if in.LightsailStaticIPRotation != nil {
+		if acc.Type != "aws_lightsail" && *in.LightsailStaticIPRotation {
+			return errJSON(c, fiber.StatusBadRequest, "تعویض Static IP فقط برای Lightsail در دسترس است")
+		}
+		acc.LightsailStaticIPRotation = *in.LightsailStaticIPRotation
 	}
 
 	// Merge credentials: a masked or empty secret keeps the stored value.

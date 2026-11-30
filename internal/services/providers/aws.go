@@ -20,8 +20,11 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-const RotateStopStart = "stop_start"
-const AWSNoPublicIPv4 = "A dynamic public IPv4 address is required"
+const (
+	RotateStopStart         = "stop_start"
+	RotateLightsailStaticIP = "lightsail_static_ip"
+	AWSNoPublicIPv4         = "A public IPv4 address is required"
+)
 
 var ErrAWSAttachOnly = errors.New("AWS supports attaching existing instances only")
 var awsRegion = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$`)
@@ -30,8 +33,9 @@ func IsAWS(typ string) bool { return typ == "aws_ec2" || typ == "aws_lightsail" 
 
 type AWSInstance struct {
 	Instance
-	Identity string `json:"identity"`
-	Issue    string `json:"issue,omitempty"`
+	Identity   string `json:"identity"`
+	Issue      string `json:"issue,omitempty"`
+	StaticIPv4 bool   `json:"static_ipv4,omitempty"`
 }
 
 type AWSLifecycle interface {
@@ -343,10 +347,7 @@ func lightsailInstance(v lightsailtypes.Instance, region string) AWSInstance {
 	}
 	i := AWSInstance{Instance: Instance{
 		Ref: region + "/" + name, Name: name, Region: region, Status: state, IPv4: aws.ToString(v.PublicIpAddress),
-	}, Identity: aws.ToString(v.Arn)}
-	if aws.ToBool(v.IsStaticIp) {
-		i.Issue = "Static IP is attached"
-	}
+	}, Identity: aws.ToString(v.Arn), StaticIPv4: aws.ToBool(v.IsStaticIp)}
 	i.checkAddress()
 	return i
 }

@@ -84,11 +84,12 @@ type Orchestrator struct {
 	Key      *sshx.Keypair
 	Engine   *jobs.Engine
 
-	awsQueueMu     sync.Mutex
-	awsServerLocks sync.Map
-	nameMu         sync.Mutex // serialises panelBaseName number picks
-	smart          smartState
-	nodes          nodeState
+	awsQueueMu            sync.Mutex
+	awsServerLocks        sync.Map
+	lightsailAccountLocks sync.Map
+	nameMu                sync.Mutex // serialises panelBaseName number picks
+	smart                 smartState
+	nodes                 nodeState
 	// idleSig is what the idle inbounds looked like at the last stats
 	// round; a change rebuilds the configs that drop them.
 	idleSig string

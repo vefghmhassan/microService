@@ -87,7 +87,7 @@ export function AttachAWSModal({ open, onClose, onAttached }: {
           <Select disabled={!region} loading={instances.isFetching} showSearch={{ optionFilterProp: 'label' }} onChange={resetCredentials}
             options={instances.data?.map((i) => ({
               value: i.identity || i.ref,
-              label: [i.name, i.ipv4, i.issue || i.status].filter(Boolean).join(' · '),
+              label: [i.name, i.ipv4, i.static_ipv4 && 'Static IPv4', i.issue || i.status].filter(Boolean).join(' · '),
               disabled: !i.identity || !!i.issue || !['running', 'stopped'].includes(i.status),
             }))} />
         </Form.Item>

@@ -129,6 +129,7 @@ interface FormValues {
   default_image?: string
   country?: string
   enabled: boolean
+  lightsail_static_ip_rotation?: boolean
 }
 
 function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' | null; onClose: () => void }) {
@@ -137,6 +138,7 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
   const isNew = account === 'new'
   const existing = account && account !== 'new' ? account : null
   const type = Form.useWatch('type', form)
+  const staticIP = Form.useWatch('lightsail_static_ip_rotation', form)
   const region = Form.useWatch('default_region', form)
   const desc = types.data?.find((t) => t.type === type)
   const aws = isAWSProvider(type)
@@ -150,7 +152,7 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
   }, [account]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useAction((v: FormValues) => (existing ? put(`/providers/${existing.id}`, v) : post('/providers', v)), {
-    success: 'ذخیره شد', invalidate: [keys.providers], onSuccess: onClose,
+    success: 'ذخیره شد', invalidate: [keys.providers, keys.servers], onSuccess: onClose,
   })
 
   return (
@@ -163,13 +165,13 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
       onOk={() => form.validateFields().then((v) => save.mutate(v))}
       destroyOnHidden
     >
-      <Form form={form} layout="vertical" initialValues={{ enabled: true, type: 'hetzner' }} requiredMark={false}>
+      <Form form={form} layout="vertical" initialValues={{ enabled: true, type: 'hetzner', lightsail_static_ip_rotation: false }} requiredMark={false}>
         <Form.Item name="type" label="ارائه‌دهنده" rules={[{ required: true }]}>
           <Select disabled={!isNew} options={types.data?.map((t) => ({ value: t.type, label: t.name }))} />
         </Form.Item>
         {desc && (
           <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-            روش تعویض IP: {rotateMethod[desc.capabilities.rotate_method]}{desc.capabilities.can_keep_old_ip ? ' · امکان نگه‌داری IP قبلی' : ''} ·{' '}
+            روش تعویض IP: {rotateMethod[type === 'aws_lightsail' && staticIP ? 'lightsail_static_ip' : desc.capabilities.rotate_method]}{desc.capabilities.can_keep_old_ip ? ' · امکان نگه‌داری IP قبلی' : ''} ·{' '}
             <a href={desc.docs} target="_blank" rel="noreferrer">مستندات API</a>
           </Typography.Paragraph>
         )}
@@ -213,6 +215,11 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
           </Col>
         </Row>
         <Form.Item name="enabled" label="فعال" valuePropName="checked"><Switch /></Form.Item>
+        {type === 'aws_lightsail' && (
+          <Form.Item name="lightsail_static_ip_rotation" label="تعویض با Static IP" valuePropName="checked" preserve={false}>
+            <Switch />
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   )

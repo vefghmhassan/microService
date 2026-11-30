@@ -22,7 +22,7 @@ import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
 import { CheckBadge, IPAge } from '../components/ServerCard'
 import { useOpenJob } from '../components/JobViewer'
 import { jobKind, jobStatus, rotateMethod, serverStatus, syncStatus, verdict } from '../lib/labels'
-import { awsPanelAvailable, isAWSServer } from '../lib/aws'
+import { awsPanelAvailable, isAWSServer, usesLightsailStaticIP } from '../lib/aws'
 import { bytes, flagEmoji, fmtDate, ipSince, timeAgo } from '../lib/format'
 import { linkRemark } from '../lib/outbound'
 import { ServerIP } from '../components/ServerIP'
@@ -97,7 +97,9 @@ function Overview({ id, installed }: { id: number; installed: boolean }) {
             { label: 'ارائه‌دهنده', children: `${s.provider_account?.name ?? '—'} (${s.provider_account?.type ?? ''})` },
             { label: 'منطقه / پلن', children: <span dir="ltr">{s.region} / {s.plan}</span> },
             { label: 'شناسه در ارائه‌دهنده', children: <CopyText text={s.provider_ref} /> },
-            { label: 'روش تعویض IP', children: rotateMethod[s.provider_account?.capabilities?.rotate_method ?? ''] ?? '—' },
+            { label: 'روش تعویض IP', children: rotateMethod[aws
+              ? (usesLightsailStaticIP(s.provider_account) ? 'lightsail_static_ip' : 'stop_start')
+              : (s.provider_account?.capabilities?.rotate_method ?? '')] ?? '—' },
             { label: 'تعداد تعویض IP', children: s.rotate_count },
             { label: 'IP فعلی از', children: fmtDate(ipSince(s)) },
             { label: 'آخرین چک', children: `${timeAgo(s.last_check_at)} — ${s.last_check_note || '—'}` },

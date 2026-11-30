@@ -34,17 +34,18 @@ func (u *AdminUser) CheckPassword(p string) bool {
 // Credentials holds the provider-specific secret as JSON (a single token for
 // most, app key/secret/consumer key/project for OVH) and is encrypted at rest.
 type ProviderAccount struct {
-	ID            uint          `gorm:"primaryKey" json:"id"`
-	Name          string        `gorm:"size:100;not null" json:"name"`
-	Type          string        `gorm:"size:32;not null;index" json:"type"`
-	Credentials   secret.String `json:"-"`
-	DefaultRegion string        `gorm:"size:64" json:"default_region"`
-	DefaultPlan   string        `gorm:"size:64" json:"default_plan"`
-	DefaultImage  string        `gorm:"size:128" json:"default_image"`
-	Country       string        `gorm:"size:2" json:"country"`
-	Enabled       bool          `json:"enabled"`
-	CreatedAt     time.Time     `json:"created_at"`
-	UpdatedAt     time.Time     `json:"updated_at"`
+	ID                        uint          `gorm:"primaryKey" json:"id"`
+	Name                      string        `gorm:"size:100;not null" json:"name"`
+	Type                      string        `gorm:"size:32;not null;index" json:"type"`
+	Credentials               secret.String `json:"-"`
+	DefaultRegion             string        `gorm:"size:64" json:"default_region"`
+	DefaultPlan               string        `gorm:"size:64" json:"default_plan"`
+	DefaultImage              string        `gorm:"size:128" json:"default_image"`
+	Country                   string        `gorm:"size:2" json:"country"`
+	Enabled                   bool          `json:"enabled"`
+	LightsailStaticIPRotation bool          `gorm:"not null;default:false" json:"lightsail_static_ip_rotation"`
+	CreatedAt                 time.Time     `json:"created_at"`
+	UpdatedAt                 time.Time     `json:"updated_at"`
 }
 
 // Location is one entry of the automatic placement list: where to try
@@ -223,14 +224,16 @@ type Server struct {
 	// IPFamily is what clients use: "v4", or "v6" for links, DNS (AAAA),
 	// reachability checks and the v6 templates. SSH and installs always go
 	// over IPv4.
-	IPFamily        string        `gorm:"size:2;default:v4" json:"ip_family"`
-	SSHHostKey      string        `gorm:"type:text" json:"-"`
-	SSHUser         string        `gorm:"size:64" json:"ssh_user,omitempty"`
-	SSHPrivateKey   secret.String `json:"-"`
-	AWSIdentity     string        `gorm:"not null;default:'';uniqueIndex:idx_server_aws_identity,where:aws_identity <> ''" json:"-"`
-	AWSOperation    string        `gorm:"type:text" json:"-"`
-	AWSSetup        string        `gorm:"not null;default:''" json:"aws_setup,omitempty"`
-	AWSPublications string        `gorm:"type:text" json:"-"`
+	IPFamily              string        `gorm:"size:2;default:v4" json:"ip_family"`
+	SSHHostKey            string        `gorm:"type:text" json:"-"`
+	SSHUser               string        `gorm:"size:64" json:"ssh_user,omitempty"`
+	SSHPrivateKey         secret.String `json:"-"`
+	AWSIdentity           string        `gorm:"not null;default:'';uniqueIndex:idx_server_aws_identity,where:aws_identity <> ''" json:"-"`
+	AWSOperation          string        `gorm:"type:text" json:"-"`
+	AWSSetup              string        `gorm:"not null;default:''" json:"aws_setup,omitempty"`
+	AWSPublications       string        `gorm:"type:text" json:"-"`
+	LightsailStaticIPName string        `json:"-"`
+	LightsailStaticIPARN  string        `json:"-"`
 	// LocationID is the placement entry the server was built for (0 = manual).
 	LocationID uint `gorm:"index" json:"location_id"`
 	// IdentitySeed makes the server's Reality inbounds its own: keys, short

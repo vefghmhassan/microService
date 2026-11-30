@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
@@ -15,6 +17,8 @@ import (
 
 	"microserver/internal/config"
 	"microserver/internal/models"
+	"microserver/internal/services/orchestrator"
+	"microserver/internal/services/providers"
 )
 
 func TestAWSCredentialEndpointsRejectUntrustedTransport(t *testing.T) {
@@ -54,6 +58,41 @@ func TestAWSCredentialEndpointsRejectUntrustedTransport(t *testing.T) {
 		if (resp.StatusCode == fiber.StatusNoContent) != (proto == "https") {
 			t.Fatalf("trusted proxy with %s got %d", proto, resp.StatusCode)
 		}
+	}
+}
+
+func TestLightsailStaticIPPreferencePersistsOnAccount(t *testing.T) {
+	a, app := subApp(t)
+	a.Orch = &orchestrator.Orchestrator{DB: a.DB}
+	app.Put("/providers/:id", a.UpdateProvider)
+	app.Post("/providers", a.CreateProvider)
+	acc := models.ProviderAccount{Name: "Lightsail", Type: "aws_lightsail", Enabled: true,
+		Credentials: `{"access_key_id":"fixture","secret_access_key":"fixture"}`}
+	if err := a.DB.Create(&acc).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/providers/%d", acc.ID)
+	for _, tc := range []struct {
+		body    string
+		enabled bool
+		method  string
+	}{
+		{`{"lightsail_static_ip_rotation":true}`, true, providers.RotateLightsailStaticIP},
+		{`{"name":"renamed"}`, true, providers.RotateLightsailStaticIP},
+		{`{"lightsail_static_ip_rotation":false}`, false, providers.RotateStopStart},
+	} {
+		status, body := call(t, app, "PUT", path, tc.body)
+		var view providerView
+		if status != 200 || json.Unmarshal([]byte(body), &view) != nil || view.Capabilities.RotateMethod != tc.method {
+			t.Fatalf("editing Lightsail preference: status %d, method %q, want %q", status, view.Capabilities.RotateMethod, tc.method)
+		}
+		if err := a.DB.First(&acc, acc.ID).Error; err != nil || acc.LightsailStaticIPRotation != tc.enabled {
+			t.Fatalf("load Lightsail preference: got %v (%v), want %v", acc.LightsailStaticIPRotation, err, tc.enabled)
+		}
+	}
+	status, _ := call(t, app, "POST", "/providers", `{"name":"EC2","type":"aws_ec2","lightsail_static_ip_rotation":true}`)
+	if status != fiber.StatusBadRequest {
+		t.Fatalf("EC2 accepted the Lightsail preference: %d", status)
 	}
 }
 

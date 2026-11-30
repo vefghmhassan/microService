@@ -38,7 +38,7 @@ func (o *Orchestrator) UpdateAWSAccount(acc *models.ProviderAccount) error {
 	if pending != nil {
 		return ErrAWSPurgePending
 	}
-	res := o.DB.Model(acc).Select("name", "credentials", "country", "enabled").Updates(acc)
+	res := o.DB.Model(acc).Select("name", "credentials", "country", "enabled", "lightsail_static_ip_rotation").Updates(acc)
 	if res.Error != nil {
 		return res.Error
 	}

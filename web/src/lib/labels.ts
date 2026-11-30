@@ -70,6 +70,7 @@ export const ipStatus: Record<string, { label: string; color: string }> = {
 
 export const rotateMethod: Record<string, string> = {
   stop_start: 'خاموش و روشن کردن همان سرور',
+  lightsail_static_ip: 'تعویض Static IP روی سرور روشن',
   primary_ip_swap: 'تعویض Primary IP (خاموش/روشن)',
   reserved_ip: 'Reserved IP (بدون ریبوت)',
   recreate: 'ساخت مجدد سرور',

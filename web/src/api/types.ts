@@ -12,6 +12,7 @@ export interface ProviderAccount {
   default_image: string
   country: string
   enabled: boolean
+  lightsail_static_ip_rotation?: boolean
   credentials: Record<string, string>
   capabilities: Capabilities
   server_count: number
@@ -31,7 +32,7 @@ export interface ProviderBilling {
 }
 
 export interface Capabilities {
-  rotate_method: 'primary_ip_swap' | 'reserved_ip' | 'recreate' | 'stop_start'
+  rotate_method: 'primary_ip_swap' | 'reserved_ip' | 'recreate' | 'stop_start' | 'lightsail_static_ip'
   can_keep_old_ip: boolean
   default_image: string
 }
@@ -50,6 +51,7 @@ export interface AWSInstance {
   name: string
   status: string
   ipv4: string
+  static_ipv4?: boolean
   issue?: string
 }
 

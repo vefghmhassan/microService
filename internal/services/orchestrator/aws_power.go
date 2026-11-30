@@ -22,7 +22,8 @@ import (
 )
 
 type awsPowerParams struct {
-	Action string `json:"action"`
+	Action      string `json:"action"`
+	UseStaticIP bool   `json:"use_static_ip,omitempty"`
 }
 
 type awsOperation struct {
@@ -34,6 +35,7 @@ type awsOperation struct {
 	Seen       []string
 	Moved      []uint
 	Moving     uint
+	Lightsail  *lightsailRotation `json:",omitempty"`
 }
 
 func (o *Orchestrator) awsLock(id uint) func() {
@@ -84,7 +86,14 @@ func (o *Orchestrator) QueueAWSPower(s *models.Server, action, source string) (*
 	default:
 		return nil, errors.New("AWS power action is unavailable in this state")
 	}
-	return o.Engine.Enqueue(KindAWSPower, &s.ID, awsPowerParams{Action: action}, source)
+	useStaticIP := current.ProviderAccount.Type == "aws_lightsail" && current.ProviderAccount.LightsailStaticIPRotation && (action == "rotate" || action == "traffic")
+	if useStaticIP && source == "auto" && current.AWSOperation != "" {
+		var previous awsOperation
+		if json.Unmarshal([]byte(current.AWSOperation), &previous) == nil && previous.Lightsail != nil && time.Now().Before(previous.Lightsail.RetryAfter) {
+			return nil, errors.New("automatic Lightsail rotation is paused after a failed attempt; check the last job")
+		}
+	}
+	return o.Engine.Enqueue(KindAWSPower, &s.ID, awsPowerParams{Action: action, UseStaticIP: useStaticIP}, source)
 }
 
 func (o *Orchestrator) checkpointAWS(db *gorm.DB, s *models.Server, op *awsOperation, columns ...string) error {
@@ -134,6 +143,10 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 				return errors.New("an AWS operation already exists")
 			}
 			op = awsOperation{JobID: r.Job.ID, Action: p.Action, Phase: "suspend", OriginalIP: s.IPv4}
+			if p.UseStaticIP && s.ProviderAccount.Type == "aws_lightsail" && p.Action != "stop" {
+				op.Phase = lightsailPrepare
+				op.Lightsail = &lightsailRotation{PreviousStatus: s.Status}
+			}
 		}
 	case "start":
 		if op.JobID != r.Job.ID {
@@ -156,10 +169,14 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 	default:
 		return errors.New("unknown AWS power action")
 	}
+	if op.Lightsail != nil {
+		return o.rotateLightsailIP(ctx, r, s, &op)
+	}
 	limit := max(1, o.Settings.Int(settings.RotateMaxAttempts))
 	if op.Phase == "exhausted" && p.Action == "resume" {
 		op.Attempts, op.Seen, op.Phase = 0, nil, "stop"
 	}
+	previousStatus := s.Status
 	s.Status, s.LastError = models.ServerRotating, ""
 	if op.Action == "stop" {
 		s.Status = models.ServerStopping
@@ -173,8 +190,9 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 	r.PublishServer(s)
 	o.QueueSmartSync(false)
 	o.QueueNodeSync()
+	noChange := false
 	defer func() {
-		if jobErr == nil {
+		if jobErr == nil || noChange {
 			return
 		}
 		s.Status, s.LastError = models.ServerAWSRecovery, truncate(jobErr.Error(), 500)
@@ -204,6 +222,19 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			current, err := inspectAWS(ctx, life, s)
 			if err != nil {
 				return err
+			}
+			if current.StaticIPv4 && op.Action != "stop" {
+				s.Status = previousStatus
+				if s.Status != models.ServerActive && s.Status != models.ServerFiltered {
+					s.Status = models.ServerActive
+				}
+				op.Phase = "complete"
+				if err := o.checkpointAWS(o.DB, s, &op, "status"); err != nil {
+					return err
+				}
+				noChange = true
+				r.PublishServer(s)
+				return errors.New("برای تعویض این Static IP، روش تعویض Static IP را در حساب Lightsail فعال کنید")
 			}
 			if current.IPv4 != "" && current.IPv4 != op.OriginalIP {
 				if op.OriginalIP != "" && !slices.Contains(op.Seen, op.OriginalIP) {
@@ -256,42 +287,39 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			if inst.Status != "running" || net.ParseIP(inst.IPv4).To4() == nil {
 				return errors.New("AWS has not assigned a public IPv4")
 			}
-			badIP := inst.IPv4 == op.OriginalIP || slices.Contains(op.Seen, inst.IPv4)
+			lightsailManualStart := op.Action == "start" && s.ProviderAccount.Type == "aws_lightsail" && (inst.StaticIPv4 || s.ProviderAccount.LightsailStaticIPRotation)
+			badIP := !lightsailManualStart && (inst.IPv4 == op.OriginalIP || slices.Contains(op.Seen, inst.IPv4))
 			var key string
 			var counts []xui.Inbound
 			if !badIP {
-				candidate := *s
-				candidate.IPv4 = inst.IPv4
-				remote, gotKey, err := o.Connect(ctx, &candidate)
+				var verdict string
+				key, counts, verdict, err = o.verifyAWSAddress(ctx, r, s, inst.IPv4)
 				if err != nil {
 					return err
 				}
-				key = gotKey
-				counts, err = o.PanelFor(&candidate, remote).ListInbounds(ctx)
-				remote.Close()
-				if err != nil {
-					return fmt.Errorf("3x-ui: %w", err)
-				}
-				port := o.checkPort(&candidate)
-				if candidate.AppliedHash == "" {
-					for _, in := range counts {
-						if in.Enable && in.Protocol != "hysteria" {
-							port = in.Port
-							break
-						}
-					}
-				}
-				res := o.Check(ctx, inst.IPv4, port)
-				o.recordCheck(r, &candidate, res)
-				switch res.Verdict {
+				switch verdict {
 				case checker.Healthy:
 				case checker.Filtered:
 					badIP = true
 				default:
-					return fmt.Errorf("could not verify AWS IP %s: %s", inst.IPv4, res.Verdict)
+					return fmt.Errorf("could not verify AWS IP %s: %s", inst.IPv4, verdict)
 				}
 			}
 			if badIP {
+				if lightsailManualStart {
+					if s.IPv4 != inst.IPv4 {
+						s.IPv4, s.IPSince = inst.IPv4, timeNow()
+					}
+					s.SSHHostKey = key
+					s.Status, s.LastError = models.ServerFiltered, fmt.Sprintf("Lightsail IPv4 %s is filtered", inst.IPv4)
+					op.Phase = "complete"
+					if err := o.checkpointAWS(o.DB, s, &op, "ipv4", "ip_since", "ssh_host_key", "status", "last_error"); err != nil {
+						return err
+					}
+					r.Logf("warn", "%s", s.LastError)
+					r.PublishServer(s)
+					return nil
+				}
 				op.Seen = append(op.Seen, inst.IPv4)
 				if op.Attempts >= limit {
 					if err := savePhase("exhausted"); err != nil {
@@ -314,11 +342,7 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			o.poolUse(s)
 			r.PublishServer(s)
 		case "publish":
-			r.Step("update DNS and restore AWS configs")
-			if err := o.syncDNS(ctx, r, s); err != nil {
-				return err
-			}
-			if err := o.restoreAWS(ctx, s, &op, targets); err != nil {
+			if err := o.publishAWSAddress(ctx, r, s, &op, targets); err != nil {
 				return err
 			}
 			s.Status, s.LastError = models.ServerActive, ""
@@ -326,16 +350,54 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			if err := o.checkpointAWS(o.DB, s, &op, "status", "last_error", "uploaded_ip"); err != nil {
 				return err
 			}
-			r.PublishServer(s)
-			o.queueAWSFirstUpload(r, s)
-			if s.Role == models.RoleNode && s.AppliedHash != "" {
-				if _, err := o.Engine.Enqueue(KindNodeJoin, &s.ID, struct{}{}, r.Job.Source); err != nil {
-					r.Logf("warn", "node: %v", err)
-				}
-			}
+			o.awsAddressPublished(r, s)
 			return nil
 		default:
 			return fmt.Errorf("unexpected AWS phase %q", op.Phase)
+		}
+	}
+}
+
+func (o *Orchestrator) verifyAWSAddress(ctx context.Context, r *jobs.Run, s *models.Server, ip string) (string, []xui.Inbound, string, error) {
+	candidate := *s
+	candidate.IPv4 = ip
+	remote, key, err := o.Connect(ctx, &candidate)
+	if err != nil {
+		return "", nil, "", err
+	}
+	counts, err := o.PanelFor(&candidate, remote).ListInbounds(ctx)
+	remote.Close()
+	if err != nil {
+		return "", nil, "", fmt.Errorf("3x-ui: %w", err)
+	}
+	port := o.checkPort(&candidate)
+	if candidate.AppliedHash == "" {
+		for _, in := range counts {
+			if in.Enable && in.Protocol != "hysteria" {
+				port = in.Port
+				break
+			}
+		}
+	}
+	result := o.Check(ctx, ip, port)
+	o.recordCheck(r, &candidate, result)
+	return key, counts, result.Verdict, nil
+}
+
+func (o *Orchestrator) publishAWSAddress(ctx context.Context, r *jobs.Run, s *models.Server, op *awsOperation, targets []NamedDest) error {
+	r.Step("update DNS and restore AWS configs")
+	if err := o.syncDNS(ctx, r, s); err != nil {
+		return err
+	}
+	return o.restoreAWS(ctx, s, op, targets)
+}
+
+func (o *Orchestrator) awsAddressPublished(r *jobs.Run, s *models.Server) {
+	r.PublishServer(s)
+	o.queueAWSFirstUpload(r, s)
+	if s.Role == models.RoleNode && s.AppliedHash != "" {
+		if _, err := o.Engine.Enqueue(KindNodeJoin, &s.ID, struct{}{}, r.Job.Source); err != nil {
+			r.Logf("warn", "node: %v", err)
 		}
 	}
 }
@@ -395,23 +457,35 @@ func (o *Orchestrator) awaitAWS(ctx context.Context, life providers.AWSLifecycle
 }
 
 func (o *Orchestrator) acceptAWSIP(s *models.Server, op *awsOperation, ip, key string, counts []xui.Inbound) error {
-	return o.DB.Transaction(func(tx *gorm.DB) error {
-		if s.IPv4 != "" {
-			s.RotateCount++
+	next, progress := *s, *op
+	err := o.DB.Transaction(func(tx *gorm.DB) error {
+		if next.IPv4 != ip {
+			if next.IPv4 != "" {
+				next.RotateCount++
+			}
+			next.IPSince = timeNow()
 		}
-		s.IPv4, s.IPSince, s.SSHHostKey = ip, timeNow(), key
-		s.OnlineCount = 0
+		next.IPv4, next.SSHHostKey = ip, key
+		next.OnlineCount = 0
 		columns := []string{"ipv4", "ip_since", "ssh_host_key", "rotate_count", "online_count"}
-		if op.Action == "traffic" {
-			if err := resetAWSStats(tx, s.ID, counts); err != nil {
+		if progress.Lightsail != nil {
+			next.LightsailStaticIPName, next.LightsailStaticIPARN = progress.Lightsail.Candidate.Name, progress.Lightsail.Candidate.ARN
+			columns = append(columns, "lightsail_static_ip_name", "lightsail_static_ip_arn")
+		}
+		if progress.Action == "traffic" {
+			if err := resetAWSStats(tx, next.ID, counts); err != nil {
 				return err
 			}
-			s.TrafficUp, s.TrafficDown = 0, 0
+			next.TrafficUp, next.TrafficDown = 0, 0
 			columns = append(columns, "traffic_up", "traffic_down")
 		}
-		op.Phase = "publish"
-		return o.checkpointAWS(tx, s, op, columns...)
+		progress.Phase = "publish"
+		return o.checkpointAWS(tx, &next, &progress, columns...)
 	})
+	if err == nil {
+		*s, *op = next, progress
+	}
+	return err
 }
 
 func awsPublished(s *models.Server) (map[uint][]bool, error) {

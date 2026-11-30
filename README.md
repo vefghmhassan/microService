@@ -19,19 +19,28 @@ A service that buys pay-as-you-go servers through provider APIs, checks whether 
 | Linode | Recreate | ✘ |
 | OVHcloud | Recreate | ✘ |
 | Cherry Servers | Recreate (credentials: API token + numeric project ID) | ✘ |
-| AWS EC2 / Lightsail | Stop and start the attached instance (dynamic public IPv4) | ✘ |
+| AWS EC2 | Stop and start the attached instance (dynamic public IPv4) | ✘ |
+| AWS Lightsail | Static IP swap while the instance runs when enabled on the account. Stop/Start is the default for dynamic IPs. | Manually allocated Static IPs |
 
 When a server is recreated, 3x-ui and the template are installed again automatically.
 
 ## Attaching AWS instances
 
-Add an **AWS EC2** or **AWS Lightsail** account, then use **اتصال سرور AWS** on the Servers page to choose an existing instance by Region. Select the instance's PEM or OpenSSH private-key file and enter the SSH user. The user needs root or passwordless sudo for automatic setup. EC2 requires an on-demand instance with an EBS root volume. Both services require a dynamic public IPv4 for rotation.
+Add an **AWS EC2** or **AWS Lightsail** account, then use **اتصال سرور AWS** on the Servers page to choose an existing instance by Region. Select the instance's PEM or OpenSSH private-key file and enter the SSH user. The user needs root or passwordless sudo for automatic setup. EC2 requires an on-demand instance with an EBS root volume and a dynamic public IPv4. Lightsail supports attaching instances with dynamic or static public IPv4.
 
 AWS accounts need read and Stop/Start permissions for the chosen service. EC2 uses `DescribeRegions`, `DescribeInstances`, `StopInstances` and `StartInstances`. Lightsail uses `GetRegions`, `GetInstances`, `GetInstance`, `StopInstance` and `StartInstance`. To retrieve SSH host fingerprints automatically, allow `ec2:GetConsoleOutput` or `lightsail:GetInstanceAccessDetails` for the selected instances. The advanced section accepts a verified host fingerprint manually. Account purge also requires `TerminateInstances` or `DeleteInstance` respectively and deletes only attached instances after the account name is confirmed.
 
-microServer connects to an existing 3x-ui installation or installs it with the configured version and applies the AWS template. Setup runs in the background for a running instance and starts on first power-on for a stopped instance. For older or custom 3x-ui installs, the advanced section accepts a loopback URL and an API token. The server detail shows link and QR data from the live 3x-ui inbounds. To publish automatically to vpn-pannel, enable automatic uploads in Settings and turn on Upload for the matching inbound under the **AWS** selector. An active AWS server gets its first upload after setup, or when the publication flag is enabled. Upload uses live users from enabled 3x-ui inbounds matching the template's name, port and protocol. A traffic limit triggers Stop/Start and resets the panel's local usage on a verified new IP.
+microServer connects to an existing 3x-ui installation or installs it with the configured version and applies the AWS template. Setup runs in the background for a running instance and starts on first power-on for a stopped instance. For older or custom 3x-ui installs, the advanced section accepts a loopback URL and an API token. The server detail shows link and QR data from the live 3x-ui inbounds. To publish automatically to vpn-pannel, enable automatic uploads in Settings and turn on Upload for the matching inbound under the **AWS** selector. An active AWS server gets its first upload after setup, or when the publication flag is enabled. Upload uses live users from enabled 3x-ui inbounds matching the template's name, port and protocol. A traffic limit triggers the account's IP rotation method and resets the panel's local usage when it accepts a verified new IP.
 
 Attaching an instance or replacing its saved SSH key requires HTTPS on microServer. If TLS terminates at a reverse proxy, add the proxy's immediate IP or CIDR to `PANEL_TRUSTED_PROXIES` and have the proxy overwrite `X-Forwarded-Proto` with `https` for TLS requests. Use the **جایگزینی کلید SSH** action under a running server to verify and save a replacement key.
+
+### Lightsail Static IP rotation
+
+Enable **تعویض با Static IP** when editing a Lightsail account. The option applies to manual rotation, automatic rotation after filtering, and rotation at the traffic limit. The first rotation allocates a Static IP in the instance's region. Each swap needs one free Static IP allocation in that region. The instance stays running during the swap, and existing connections may drop when the public address changes.
+
+Allow `lightsail:GetStaticIps`, `lightsail:GetStaticIp`, `lightsail:GetOperation`, `lightsail:AllocateStaticIp`, `lightsail:AttachStaticIp`, `lightsail:DetachStaticIp`, and `lightsail:ReleaseStaticIp`. The job verifies SSH, 3x-ui and reachability from Iran before publishing the new address. If AWS rejects the initial allocation, the current address stays in service. If publication or cleanup fails, use **ادامه عملیات AWS** to continue from the saved step.
+
+microServer retains manually allocated addresses in AWS and releases its own previous address after publication succeeds. When a swap rolls back, it reattaches the previous Static IP if one existed. AWS can assign a different dynamic address on rollback from the first swap. Review detached addresses in the Lightsail console for ongoing AWS charges, including after deleting an instance.
 
 ## Server creation flow (`provision` job)
 

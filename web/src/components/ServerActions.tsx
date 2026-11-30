@@ -5,7 +5,7 @@ import { cancelScheduledDelete, deleteServer, keys, scheduleDelete, serverAction
 import { minutesLabel } from '../lib/format'
 import type { Job, Server } from '../api/types'
 import { publicIP } from './ServerIP'
-import { awsPanelAvailable, isAWSServer } from '../lib/aws'
+import { awsPanelAvailable, isAWSServer, usesLightsailStaticIP } from '../lib/aws'
 import { canRun, menuActions } from './serverMenu'
 
 /**
@@ -16,6 +16,7 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
   const [rotateOpen, setRotateOpen] = useState(false)
   const [keepOld, setKeepOld] = useState(false)
   const aws = isAWSServer(server)
+  const lightsailStaticIP = usesLightsailStaticIP(server.provider_account)
   const awsAvailable = awsPanelAvailable(server)
   const [modal, modalContext] = Modal.useModal()
   const inv = [keys.servers, keys.server(server.id), ['jobs']]
@@ -106,7 +107,9 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
         <Flex vertical gap={12}>
           <Typography.Text>
             {aws
-              ? 'همان Instance خاموش و روشن می‌شود. کانفیگ‌ها پس از تأیید IPv4 تازه دوباره در دسترس قرار می‌گیرند.'
+              ? (lightsailStaticIP
+                ? 'یک Static IPv4 جدید روی همان Instance روشن وصل می‌شود. اتصال‌هایی که از IP قبلی استفاده می‌کنند باید دوباره وصل شوند.'
+                : 'همان Instance خاموش و روشن می‌شود. کانفیگ‌ها پس از تأیید IPv4 تازه دوباره در دسترس قرار می‌گیرند.')
               : <>IP فعلی <Typography.Text code>{publicIP(server) || '—'}</Typography.Text> کنار گذاشته می‌شود، IP جدید از ایران چک می‌شود و کانفیگ‌ها در vpn-pannel به IP جدید منتقل می‌شوند.</>}
           </Typography.Text>
           {canKeep && (
