@@ -3,7 +3,6 @@ package controllers
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -90,26 +89,7 @@ func (in awsCredentials) apply(s *models.Server) error {
 	return nil
 }
 
-func (a *App) securePanelRequest(c *fiber.Ctx) bool {
-	if c.Context().IsTLS() {
-		return true
-	}
-	if a.Cfg == nil || !strings.EqualFold(strings.TrimSpace(c.Get("X-Forwarded-Proto")), "https") {
-		return false
-	}
-	peer, _ := netip.AddrFromSlice(c.Context().RemoteIP())
-	for _, prefix := range a.Cfg.PanelTrustedProxies {
-		if prefix.Contains(peer.Unmap()) {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) AttachAWS(c *fiber.Ctx) error {
-	if !a.securePanelRequest(c) {
-		return errJSON(c, fiber.StatusForbidden, "برای ارسال کلید SSH، پنل را با HTTPS باز کنید")
-	}
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	var in struct {
 		AccountID  uint   `json:"account_id"`
@@ -148,9 +128,6 @@ func (a *App) AttachAWS(c *fiber.Ctx) error {
 }
 
 func (a *App) UpdateAWSSSH(c *fiber.Ctx) error {
-	if !a.securePanelRequest(c) {
-		return errJSON(c, fiber.StatusForbidden, "برای ارسال کلید SSH، پنل را با HTTPS باز کنید")
-	}
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	id, err := idParam(c)
 	if err != nil {

@@ -9,54 +9,46 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http/httptest"
-	"net/netip"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"golang.org/x/crypto/ssh"
 
-	"microserver/internal/config"
+	"microserver/internal/middleware"
 	"microserver/internal/models"
 	"microserver/internal/services/orchestrator"
 	"microserver/internal/services/providers"
 )
 
-func TestAWSCredentialEndpointsRejectUntrustedTransport(t *testing.T) {
-	a := &App{Cfg: &config.Config{}}
-	app := fiber.New()
-	app.Post("/attach", a.AttachAWS)
-	app.Put("/:id/aws-ssh", a.UpdateAWSSSH)
-	for _, route := range []struct{ method, path string }{{"POST", "/attach"}, {"PUT", "/1/aws-ssh"}} {
-		req := httptest.NewRequest(route.method, route.path, nil)
-		req.Header.Set("X-Forwarded-Proto", "https")
-		resp, err := app.Test(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != fiber.StatusForbidden {
-			t.Fatalf("%s accepted a forged TLS header, status %d", route.path, resp.StatusCode)
-		}
+func TestAWSCredentialEndpointsValidateKeyOverHTTP(t *testing.T) {
+	a := &App{Auth: &middleware.Auth{Secret: []byte("test key"), TTL: time.Minute}}
+	token, _, err := a.Auth.Issue(1, "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	app.Get("/proxy", func(c *fiber.Ctx) error {
-		peer, _ := netip.AddrFromSlice(c.Context().RemoteIP())
-		peer = peer.Unmap()
-		a.Cfg.PanelTrustedProxies = []netip.Prefix{netip.PrefixFrom(peer, peer.BitLen())}
-		if a.securePanelRequest(c) {
-			return c.SendStatus(fiber.StatusNoContent)
+	app := fiber.New()
+	p := app.Group("", a.Auth.Required(func(id uint) bool { return id == 1 }))
+	p.Post("/attach", a.AttachAWS)
+	p.Put("/:id/aws-ssh", a.UpdateAWSSSH)
+	const body = `{"account_id":1,"ref":"us-east-1/server","identity":"server","ssh_private_key":"invalid file"}`
+	for _, route := range []struct{ method, path string }{{"POST", "/attach"}, {"PUT", "/1/aws-ssh"}} {
+		if code, _ := call(t, app, route.method, route.path, body); code != fiber.StatusUnauthorized {
+			t.Fatalf("%s accepted an unauthenticated request: %d", route.path, code)
 		}
-		return c.SendStatus(fiber.StatusForbidden)
-	})
-	for _, proto := range []string{"http", "https"} {
-		req := httptest.NewRequest("GET", "/proxy", nil)
-		req.Header.Set("X-Forwarded-Proto", proto)
+		req := httptest.NewRequest(route.method, "http://panel.example"+route.path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := app.Test(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		var result struct{ Error string }
+		decodeErr := json.NewDecoder(resp.Body).Decode(&result)
 		resp.Body.Close()
-		if (resp.StatusCode == fiber.StatusNoContent) != (proto == "https") {
-			t.Fatalf("trusted proxy with %s got %d", proto, resp.StatusCode)
+		if decodeErr != nil || resp.StatusCode != fiber.StatusBadRequest || !strings.Contains(result.Error, "کلید خصوصی SSH نامعتبر است") {
+			t.Fatalf("%s did not validate the SSH key over HTTP: %d %q (%v)", route.path, resp.StatusCode, result.Error, decodeErr)
 		}
 	}
 }

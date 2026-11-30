@@ -32,7 +32,7 @@ AWS accounts need read and Stop/Start permissions for the chosen service. EC2 us
 
 microServer connects to an existing 3x-ui installation or installs it with the configured version and applies the AWS template. Setup runs in the background for a running instance and starts on first power-on for a stopped instance. For older or custom 3x-ui installs, the advanced section accepts a loopback URL and an API token. The server detail shows link and QR data from the live 3x-ui inbounds. To publish automatically to vpn-pannel, enable automatic uploads in Settings and turn on Upload for the matching inbound under the **AWS** selector. An active AWS server gets its first upload after setup, or when the publication flag is enabled. Upload uses live users from enabled 3x-ui inbounds matching the template's name, port and protocol. A traffic limit triggers the account's IP rotation method and resets the panel's local usage when it accepts a verified new IP.
 
-Attaching an instance or replacing its saved SSH key requires HTTPS on microServer. If TLS terminates at a reverse proxy, add the proxy's immediate IP or CIDR to `PANEL_TRUSTED_PROXIES` and have the proxy overwrite `X-Forwarded-Proto` with `https` for TLS requests. Use the **جایگزینی کلید SSH** action under a running server to verify and save a replacement key.
+You can attach an instance and upload its SSH key to microServer over HTTP or HTTPS. HTTP sends the private key without transport encryption. Use the **جایگزینی کلید SSH** action under a running server to verify and save a replacement key.
 
 ### Lightsail Static IP rotation
 

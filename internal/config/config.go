@@ -21,7 +21,6 @@ type Config struct {
 	JWTSecret                     []byte
 	MasterKey                     []byte
 	CookieSecure                  bool
-	PanelTrustedProxies           []netip.Prefix
 	ConnectionProbeTrustedProxies []netip.Prefix
 	// UpdaterURL is the updater sidecar (docker-compose service "updater").
 	UpdaterURL string
@@ -48,9 +47,6 @@ func Load() (*Config, error) {
 	}
 	var err error
 	if cfg.ConnectionProbeTrustedProxies, err = trustedProxies("CONNECTION_PROBE_TRUSTED_PROXIES"); err != nil {
-		return nil, err
-	}
-	if cfg.PanelTrustedProxies, err = trustedProxies("PANEL_TRUSTED_PROXIES"); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {

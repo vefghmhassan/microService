@@ -6,7 +6,7 @@ import { get, post } from '../api/client'
 import { keys, useLocations, useProviders, useRegions } from '../api/hooks'
 import type { AWSInstance, Server } from '../api/types'
 import { isAWSProvider } from '../lib/aws'
-import { AWSSSHFields, awsCredentialsUseHTTPS, readAWSSSHValues } from './AWSSSHFields'
+import { AWSSSHFields, readAWSSSHValues } from './AWSSSHFields'
 import type { AWSSSHValues } from './AWSSSHFields'
 
 interface AttachValues extends AWSSSHValues {
@@ -46,7 +46,7 @@ export function AttachAWSModal({ open, onClose, onAttached }: {
   }
   const attach = async () => {
     const values = await form.validateFields().catch(() => undefined)
-    if (!values || !selected || submitting || !awsCredentialsUseHTTPS()) return
+    if (!values || !selected || submitting) return
     setSubmitting(true)
     try {
       const server = await post<Server>('/servers/attach-aws', { ...await readAWSSSHValues(values), ref: selected.ref })
@@ -65,7 +65,7 @@ export function AttachAWSModal({ open, onClose, onAttached }: {
   return (
     <Modal open={open} title="اتصال سرور موجود AWS" okText="اتصال سرور" cancelText="انصراف"
       onCancel={close} onOk={attach} confirmLoading={submitting} closable={!submitting} mask={{ closable: !submitting }}
-      cancelButtonProps={{ disabled: submitting }} okButtonProps={{ disabled: !selected || !awsCredentialsUseHTTPS() }}
+      cancelButtonProps={{ disabled: submitting }} okButtonProps={{ disabled: !selected }}
     >
       {!awsAccounts.length && !accounts.isLoading && (
         <Alert type="info" showIcon title="ابتدا یک حساب فعال EC2 یا Lightsail اضافه کنید."

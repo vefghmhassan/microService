@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Collapse, Form, Input, Modal } from 'antd'
+import { App, Collapse, Form, Input, Modal } from 'antd'
 import type { InputProps } from 'antd'
 import { keys, put } from '../api/hooks'
 import type { Server } from '../api/types'
@@ -13,10 +13,7 @@ export interface AWSSSHValues {
   panel_token?: string
 }
 
-export const awsCredentialsUseHTTPS = () => window.location.protocol === 'https:'
-
 export async function readAWSSSHValues<T extends AWSSSHValues>(values: T) {
-  if (!awsCredentialsUseHTTPS()) throw new Error('برای ارسال کلید SSH، پنل را با HTTPS باز کنید')
   const { ssh_private_key, ...rest } = values
   return { ...rest, ssh_private_key: await ssh_private_key.text() }
 }
@@ -29,10 +26,6 @@ function KeyFileInput({ value: _value, onChange, ...props }: Omit<InputProps, 'v
 }
 
 export function AWSSSHFields({ advanced, disabled }: { advanced: boolean; disabled?: boolean }) {
-  if (!awsCredentialsUseHTTPS()) {
-    return <Alert type="warning" showIcon title="برای ارسال کلید SSH، پنل را با HTTPS باز کنید" />
-  }
-
   return (
     <>
       <Form.Item name="ssh_user" label="کاربر SSH" rules={[{ required: true, message: 'نام کاربر SSH را وارد کنید' }]}>
@@ -78,7 +71,7 @@ export function AWSReplaceSSHModal({ server, open, onClose }: { server: Server; 
   }
   const save = async () => {
     const values = await form.validateFields().catch(() => undefined)
-    if (!values || submitting || !awsCredentialsUseHTTPS()) return
+    if (!values || submitting) return
     setSubmitting(true)
     try {
       await put(`/servers/${server.id}/aws-ssh`, await readAWSSSHValues(values))
@@ -94,7 +87,7 @@ export function AWSReplaceSSHModal({ server, open, onClose }: { server: Server; 
   return (
     <Modal open={open} title="جایگزینی کلید SSH سرور AWS" okText="بررسی و ذخیره" cancelText="انصراف"
       confirmLoading={submitting} closable={!submitting} mask={{ closable: !submitting }}
-      cancelButtonProps={{ disabled: submitting }} okButtonProps={{ disabled: !awsCredentialsUseHTTPS() }}
+      cancelButtonProps={{ disabled: submitting }}
       onCancel={close} onOk={save}>
       <Form form={form} layout="vertical" disabled={submitting} initialValues={{ ssh_user: server.ssh_user || 'ubuntu' }}>
         <AWSSSHFields advanced={server.aws_setup === 'discover'} disabled={submitting} />
