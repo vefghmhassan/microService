@@ -119,6 +119,13 @@ func (o *Orchestrator) bootstrapAWS(ctx context.Context, r *jobs.Run, s *models.
 	if err != nil {
 		return errors.New("خواندن اینباندهای 3x-ui از طریق SSH ناموفق بود. تنظیمات پنل و توکن API را بررسی کنید")
 	}
+	// Installation already reconciles the applied template in applyWith.
+	if lightsailNetworkEnabled(s) && (s.AWSSetup != awsApplyTemplate || s.Role == models.RoleMaster) {
+		ports, err := o.matchLightsailInbounds(s, counters)
+		if err := o.reconcileLightsailNetwork(ctx, r, s, ports, false, err); err != nil {
+			return err
+		}
+	}
 	s.AWSSetup, s.Status, s.LastError, s.IPSince = "", models.ServerActive, "", timeNow()
 	op.Phase = "complete"
 	firstUpload, err := o.awsFirstUploadPending(s)

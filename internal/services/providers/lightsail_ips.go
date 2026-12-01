@@ -38,7 +38,7 @@ type LightsailStaticIPs interface {
 	StaticIPOperation(ctx context.Context, ref, identity, operationID string) (bool, error)
 }
 
-func (p *awsProvider) lightsailIPClient(ref, identity string) (*lightsail.Client, string, arn.ARN, error) {
+func (p *awsProvider) lightsailInstanceClient(ref, identity string) (*lightsail.Client, string, arn.ARN, error) {
 	cfg, instance, err := p.target(ref)
 	if err != nil {
 		return nil, "", arn.ARN{}, err
@@ -66,7 +66,7 @@ func readLightsailIP(row lightsailtypes.StaticIp, owner arn.ARN) (LightsailStati
 }
 
 func (p *awsProvider) AttachedStaticIP(ctx context.Context, ref, identity string) (LightsailStaticIP, error) {
-	client, instance, owner, err := p.lightsailIPClient(ref, identity)
+	client, instance, owner, err := p.lightsailInstanceClient(ref, identity)
 	if err != nil {
 		return LightsailStaticIP{}, err
 	}
@@ -106,7 +106,7 @@ func (p *awsProvider) AttachedStaticIP(ctx context.Context, ref, identity string
 }
 
 func (p *awsProvider) GetStaticIP(ctx context.Context, ref, identity, name string) (LightsailStaticIP, error) {
-	client, _, owner, err := p.lightsailIPClient(ref, identity)
+	client, _, owner, err := p.lightsailInstanceClient(ref, identity)
 	if err != nil {
 		return LightsailStaticIP{}, err
 	}
@@ -121,7 +121,7 @@ func (p *awsProvider) GetStaticIP(ctx context.Context, ref, identity, name strin
 }
 
 func (p *awsProvider) ChangeStaticIP(ctx context.Context, ref, identity string, action LightsailIPAction, ip LightsailStaticIP) ([]string, error) {
-	client, instance, _, err := p.lightsailIPClient(ref, identity)
+	client, instance, _, err := p.lightsailInstanceClient(ref, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func (p *awsProvider) ChangeStaticIP(ctx context.Context, ref, identity string, 
 }
 
 func (p *awsProvider) StaticIPOperation(ctx context.Context, ref, identity, operationID string) (bool, error) {
-	client, _, _, err := p.lightsailIPClient(ref, identity)
+	client, _, _, err := p.lightsailInstanceClient(ref, identity)
 	if err != nil {
 		return false, err
 	}

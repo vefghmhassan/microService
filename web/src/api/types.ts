@@ -543,6 +543,40 @@ export interface LiveStatus {
   xray_versions_error?: string
 }
 
+export interface LightsailPort {
+  port: number
+  protocol: 'tcp' | 'udp'
+}
+
+export interface LightsailNetworkProfile {
+  enabled: boolean
+  ports: LightsailPort[]
+}
+
+export interface LightsailFirewallRule {
+  from_port: number
+  to_port: number
+  protocol: string
+  state: string
+  ipv4?: string[]
+  ipv6?: string[]
+  aliases?: string[]
+}
+
+export interface LightsailNetwork {
+  profile_enabled: boolean
+  rules?: LightsailFirewallRule[]
+  rules_error?: string
+  job?: Job
+  report?: {
+    job_id: number
+    applied_at: string
+    inbounds_pending?: boolean
+    ports: (LightsailPort & { status: 'open' | 'added' | 'restricted' | 'protected' | 'failed'; error?: string })[]
+    error?: string
+  } | null
+}
+
 export interface ServerEvent {
   type: 'job' | 'log' | 'server'
   job_id?: number

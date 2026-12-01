@@ -861,6 +861,13 @@ func (o *Orchestrator) applyWith(ctx context.Context, r *jobs.Run, s *models.Ser
 		o.save(r, s, "sync_status")
 		return err
 	}
+	if lightsailNetworkEnabled(s) {
+		if err := o.reconcileLightsailNetwork(ctx, r, s, lightsailTemplatePorts(scoped), false, nil); err != nil {
+			s.SyncStatus = models.SyncFailed
+			o.save(r, s, "sync_status")
+			return err
+		}
+	}
 	if st, err := panel.Status(ctx); err == nil && knownXray(st.Xray.Version) {
 		s.XrayVersion = st.Xray.Version
 	}
@@ -889,6 +896,13 @@ func (o *Orchestrator) sync(ctx context.Context, r *jobs.Run) error {
 	s, err := o.loadServer(r)
 	if err != nil {
 		return err
+	}
+	if s.IsLightsail() {
+		defer o.awsLock(s.ID)()
+		s, err = o.loadServer(r)
+		if err != nil {
+			return err
+		}
 	}
 	if s.IsAWS() && !awsCanUsePanel(s) {
 		return errors.New("AWS panel is suspended")

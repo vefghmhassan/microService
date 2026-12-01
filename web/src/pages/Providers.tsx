@@ -8,6 +8,7 @@ import type { Job, ProviderAccount, ProviderBilling } from '../api/types'
 import { isAWSProvider } from '../lib/aws'
 import { useOpenJob } from '../components/JobViewer'
 import { CostBar } from '../components/CostBar'
+import { LightsailNetworkProfileModal } from '../components/LightsailNetwork'
 import { PageHeader } from '../components/PageHeader'
 import { ConfirmButton } from '../components/ConfirmButton'
 import { EmptyState } from '../components/EmptyState'
@@ -53,6 +54,7 @@ export function Providers() {
   const meta = useMeta()
   const [editing, setEditing] = useState<ProviderAccount | 'new' | null>(null)
   const [purging, setPurging] = useState<ProviderAccount | null>(null)
+  const [networkAccount, setNetworkAccount] = useState<ProviderAccount | null>(null)
   const [confirmation, setConfirmation] = useState('')
   const openJob = useOpenJob()
   const purgeAWS = useAction(({ id, name }: { id: number; name: string }) =>
@@ -97,6 +99,8 @@ export function Providers() {
                   <span><Typography.Text type="secondary">پیش‌فرض: </Typography.Text><span dir="ltr">{a.default_region || '—'} / {a.default_plan || '—'}</span></span>
                   <span><Typography.Text type="secondary">تعویض IP: </Typography.Text>{rotateMethod[a.capabilities?.rotate_method] ?? '—'}</span>
                   <span><Typography.Text type="secondary">سرورها: </Typography.Text>{a.server_count}</span>
+                  {a.type === 'aws_lightsail' && <Button size="small" style={{ alignSelf: 'start' }}
+                    onClick={() => setNetworkAccount(a)}>پروفایل شبکه</Button>}
                   {!isAWSProvider(a.type) && <ProviderCost id={a.id} />}
                 </Flex>
               </Card>
@@ -116,6 +120,8 @@ export function Providers() {
         </Form>
       </Modal>
       <ProviderModal account={editing} onClose={() => setEditing(null)} />
+      {networkAccount && <LightsailNetworkProfileModal accountId={networkAccount.id} accountEnabled={networkAccount.enabled}
+        open onClose={() => setNetworkAccount(null)} />}
     </>
   )
 }

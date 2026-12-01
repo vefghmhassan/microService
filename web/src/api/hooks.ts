@@ -14,6 +14,8 @@ export const keys = {
   server: (id: number) => ['servers', id] as const,
   serverChecks: (id: number) => ['servers', id, 'checks'] as const,
   serverLinks: (id: number) => ['servers', id, 'links'] as const,
+  lightsailNetwork: (id: number) => ['lightsail-network', id] as const,
+  lightsailNetworkProfile: (id: number) => ['lightsail-network-profile', id] as const,
   providers: ['providers'] as const,
   providerTypes: ['provider-types'] as const,
   jobs: (q = '') => ['jobs', q] as const,
@@ -208,6 +210,11 @@ export function useLiveEvents(enabled: boolean) {
           schedule(JSON.stringify(['jobs']))
           schedule(JSON.stringify(keys.dashboard))
           if (e.job_id) schedule(JSON.stringify(keys.job(e.job_id)))
+          const job = e.data as Job | undefined
+          if (e.server_id && job && (job.kind === 'lightsail_network'
+            || ((job.kind === 'sync' || job.kind === 'aws_power') && !['queued', 'running'].includes(job.status)))) {
+            schedule(JSON.stringify(keys.lightsailNetwork(e.server_id)))
+          }
         }
         if (e.server_id || e.type === 'server') {
           schedule(JSON.stringify(keys.servers))

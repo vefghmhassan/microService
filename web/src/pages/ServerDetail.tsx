@@ -17,6 +17,7 @@ import { CopyText } from '../components/CopyText'
 import { HostBadge } from '../components/HostBadge'
 import { ServerActions } from '../components/ServerActions'
 import { AWSReplaceSSHModal } from '../components/AWSSSHFields'
+import { LightsailNetworkTab } from '../components/LightsailNetwork'
 import { ProbeTable } from '../components/ProbeTable'
 import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
 import { CheckBadge, IPAge } from '../components/ServerCard'
@@ -63,6 +64,9 @@ export function ServerDetail() {
           { key: 'overview', label: 'نمای کلی', children: <Overview id={id} installed={installed && awsPanelAvailable(s)} /> },
           { key: 'checks', label: 'چک‌های ایران', children: <Checks id={id} /> },
           { key: 'links', label: 'کانفیگ‌ها', children: <Links id={id} active={tab === 'links'} available={awsPanelAvailable(s)} /> },
+          ...(s.provider_account?.type === 'aws_lightsail' && !['deleted', 'deleting'].includes(s.status)
+            ? [{ key: 'network', label: 'شبکه', children: <LightsailNetworkTab key={id} server={s} active={tab === 'network'} /> }]
+            : []),
           { key: 'jobs', label: 'کارها', children: <ServerJobs id={id} /> },
         ]}
       />

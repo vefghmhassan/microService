@@ -50,6 +50,8 @@ const (
 	KindUnpublish     = "unpublish"
 	KindAWSPower      = "aws_power"
 	KindAWSPublishAll = "aws_publish_all"
+
+	KindLightsailNetwork = "lightsail_network"
 )
 
 // Remote is the SSH session the orchestrator needs; sshx.Client satisfies it
@@ -221,6 +223,7 @@ func (o *Orchestrator) Register() {
 	o.Engine.Register(KindProvision, o.provision)
 	o.Engine.Register(KindRotate, o.rotate)
 	o.Engine.Register(KindAWSPower, o.awsPower)
+	o.Engine.Register(KindLightsailNetwork, o.lightsailNetworkJob)
 	o.Engine.Register(KindAWSPublishAll, o.awsPublishAll)
 	o.Engine.Register(KindCheck, o.check)
 	o.Engine.Register(KindInstall, o.install)

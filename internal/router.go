@@ -52,6 +52,8 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/providers/:id/test", a.TestProvider)
 	p.Get("/providers/:id/regions", a.ProviderRegions)
 	p.Get("/providers/:id/instances", a.ProviderInstances)
+	p.Get("/providers/:id/lightsail-network-profile", a.LightsailNetworkProfile)
+	p.Put("/providers/:id/lightsail-network-profile", a.SaveLightsailNetworkProfile)
 	p.Get("/providers/:id/plans", a.ProviderPlans)
 	p.Get("/providers/:id/billing", a.ProviderBilling)
 
@@ -59,6 +61,8 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/servers", a.CreateServer)
 	p.Post("/servers/attach-aws", a.AttachAWS)
 	p.Put("/servers/:id/aws-ssh", a.UpdateAWSSSH)
+	p.Get("/servers/:id/lightsail-network", a.LightsailNetwork)
+	p.Post("/servers/:id/lightsail-network/apply", a.ApplyLightsailNetwork)
 	p.Post("/servers/:id/stop", a.AWSPower("stop"))
 	p.Post("/servers/:id/start", a.AWSPower("start"))
 	p.Post("/servers/:id/aws-resume", a.AWSPower("resume"))

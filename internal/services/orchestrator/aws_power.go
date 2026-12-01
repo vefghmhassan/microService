@@ -293,7 +293,7 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			var counts []xui.Inbound
 			if !badIP {
 				var verdict string
-				key, counts, verdict, err = o.verifyAWSAddress(ctx, r, s, inst.IPv4)
+				key, counts, verdict, err = o.checkAWSAddress(ctx, r, s, inst.IPv4, op.Action == "start")
 				if err != nil {
 					return err
 				}
@@ -359,6 +359,10 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 }
 
 func (o *Orchestrator) verifyAWSAddress(ctx context.Context, r *jobs.Run, s *models.Server, ip string) (string, []xui.Inbound, string, error) {
+	return o.checkAWSAddress(ctx, r, s, ip, false)
+}
+
+func (o *Orchestrator) checkAWSAddress(ctx context.Context, r *jobs.Run, s *models.Server, ip string, applyNetwork bool) (string, []xui.Inbound, string, error) {
 	candidate := *s
 	candidate.IPv4 = ip
 	remote, key, err := o.Connect(ctx, &candidate)
@@ -369,6 +373,13 @@ func (o *Orchestrator) verifyAWSAddress(ctx context.Context, r *jobs.Run, s *mod
 	remote.Close()
 	if err != nil {
 		return "", nil, "", fmt.Errorf("3x-ui: %w", err)
+	}
+	if applyNetwork && lightsailNetworkEnabled(&candidate) {
+		ports, err := o.matchLightsailInbounds(&candidate, counts)
+		if err := o.reconcileLightsailNetwork(ctx, r, &candidate, ports, false, err); err != nil {
+			return "", nil, "", err
+		}
+		r.Step("verify AWS public IPv4 and 3x-ui")
 	}
 	port := o.checkPort(&candidate)
 	if candidate.AppliedHash == "" {

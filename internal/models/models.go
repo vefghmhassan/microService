@@ -29,6 +29,30 @@ func (u *AdminUser) CheckPassword(p string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(p)) == nil
 }
 
+type LightsailPort struct {
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+}
+
+type LightsailNetworkProfile struct {
+	Enabled bool            `json:"enabled"`
+	Ports   []LightsailPort `json:"ports"`
+}
+
+type LightsailPortResult struct {
+	LightsailPort
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+type LightsailNetworkReport struct {
+	JobID           uint                  `json:"job_id"`
+	AppliedAt       time.Time             `json:"applied_at"`
+	InboundsPending bool                  `json:"inbounds_pending,omitempty"`
+	Ports           []LightsailPortResult `json:"ports"`
+	Error           string                `json:"error,omitempty"`
+}
+
 // ProviderAccount is one API credential at a cloud provider.
 //
 // Credentials holds the provider-specific secret as JSON (a single token for
@@ -46,6 +70,8 @@ type ProviderAccount struct {
 	LightsailStaticIPRotation bool          `gorm:"not null;default:false" json:"lightsail_static_ip_rotation"`
 	CreatedAt                 time.Time     `json:"created_at"`
 	UpdatedAt                 time.Time     `json:"updated_at"`
+
+	LightsailNetworkProfile LightsailNetworkProfile `gorm:"serializer:json;type:text" json:"-"`
 }
 
 // Location is one entry of the automatic placement list: where to try
@@ -234,6 +260,9 @@ type Server struct {
 	AWSPublications       string        `gorm:"type:text" json:"-"`
 	LightsailStaticIPName string        `json:"-"`
 	LightsailStaticIPARN  string        `json:"-"`
+
+	LightsailNetworkReport *LightsailNetworkReport `gorm:"serializer:json;type:text" json:"-"`
+
 	// LocationID is the placement entry the server was built for (0 = manual).
 	LocationID uint `gorm:"index" json:"location_id"`
 	// IdentitySeed makes the server's Reality inbounds its own: keys, short
@@ -473,6 +502,10 @@ func NormFamily(f string) string {
 
 // Family is the server's IP family ("v4" when unset).
 func (s *Server) IsAWS() bool { return s.AWSIdentity != "" }
+
+func (s *Server) IsLightsail() bool {
+	return s.IsAWS() && s.ProviderAccount != nil && s.ProviderAccount.Type == "aws_lightsail"
+}
 
 func (s *Server) Family() string { return NormFamily(s.IPFamily) }
 

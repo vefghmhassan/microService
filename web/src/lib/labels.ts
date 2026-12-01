@@ -28,6 +28,7 @@ export const jobStatus: Record<Job['status'], { label: string; color: string }> 
 export const jobKind: Record<string, string> = {
   provision: 'ساخت سرور',
   aws_power: 'عملیات سرور AWS',
+  lightsail_network: 'اعمال Ruleهای شبکه Lightsail',
   aws_publish_all: 'ارسال خودکار کانفیگ‌های AWS',
   rotate: 'تعویض IP',
   check: 'چک از ایران',

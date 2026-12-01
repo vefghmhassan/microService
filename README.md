@@ -34,6 +34,14 @@ microServer connects to an existing 3x-ui installation or installs it with the c
 
 You can attach an instance and upload its SSH key to microServer over HTTP or HTTPS. HTTP sends the private key without transport encryption. Use the **جایگزینی کلید SSH** action under a running server to verify and save a replacement key.
 
+### Lightsail network profile
+
+Open the **شبکه** tab on a connected Lightsail server or **پروفایل شبکه** on its provider account. Enable the account profile and select common TCP ports (such as `8443`) or add a custom TCP/UDP port. Saving an enabled profile queues it for every attached Lightsail instance on that account. Setup and AWS template sync also apply ports for active, matching inbounds. If the panel port is still unknown, the server waits for setup before opening ports.
+
+The network tab shows the live AWS rules and the previous application result. The profile adds missing public IPv4 rules and preserves existing restricted rules. Removing a port from the profile stops future application of that entry. To close an existing rule, use the Lightsail console or API. This controls the Lightsail firewall. The guest firewall and listener still determine whether the application can accept connections.
+
+In addition to the account's existing `lightsail:GetInstance` permission, allow `lightsail:GetInstancePortStates` for the network tab and `lightsail:OpenInstancePublicPorts` to apply the profile. Scope write access to the intended Lightsail instances.
+
 ### Lightsail Static IP rotation
 
 Enable **تعویض با Static IP** when editing a Lightsail account. The option applies to manual rotation, automatic rotation after filtering, and rotation at the traffic limit. The first rotation allocates a Static IP in the instance's region. Each swap needs one free Static IP allocation in that region. The instance stays running during the swap, and existing connections may drop when the public address changes.
