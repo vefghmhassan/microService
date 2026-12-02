@@ -52,6 +52,7 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/providers/:id/test", a.TestProvider)
 	p.Get("/providers/:id/regions", a.ProviderRegions)
 	p.Get("/providers/:id/instances", a.ProviderInstances)
+	p.Get("/providers/:id/lightsail-catalog", a.LightsailCatalog)
 	p.Get("/providers/:id/lightsail-network-profile", a.LightsailNetworkProfile)
 	p.Put("/providers/:id/lightsail-network-profile", a.SaveLightsailNetworkProfile)
 	p.Get("/providers/:id/plans", a.ProviderPlans)

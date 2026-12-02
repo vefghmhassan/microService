@@ -42,6 +42,12 @@ The network tab shows the live AWS rules and the previous application result. Th
 
 In addition to the account's existing `lightsail:GetInstance` permission, allow `lightsail:GetInstancePortStates` for the network tab and `lightsail:OpenInstancePublicPorts` to apply the profile. Scope write access to the intended Lightsail instances.
 
+### Create a Lightsail instance
+
+On the Servers page, open **سرور جدید**, choose **دستی (یک لوکیشن)**, and select an enabled AWS Lightsail account. Select a Region, Availability Zone, Linux image and plan. The form reads zones, images, vCPU, RAM, disk, transfer allowance and monthly plan prices from AWS and shows plans compatible with the selected image. The job creates the instance with a public IPv4, verifies its SSH host key through AWS and uses the existing AWS setup flow to install 3x-ui. Enable the account's Lightsail network profile to apply template ports to the AWS firewall.
+
+In addition to the existing Lightsail permissions, allow `lightsail:GetBlueprints`, `lightsail:GetBundles`, `lightsail:CreateInstances`, `lightsail:TagResource` and `lightsail:GetInstanceAccessDetails`. Keep the `microserver:provision` tag while creation is in progress. **ادامهٔ عملیات AWS** can recover an interrupted job using that tag and the instance name.
+
 ### Lightsail Static IP rotation
 
 Enable **تعویض با Static IP** when editing a Lightsail account. The option applies to manual rotation, automatic rotation after filtering, and rotation at the traffic limit. The first rotation allocates a Static IP in the instance's region. Each swap needs one free Static IP allocation in that region. The instance stays running during the swap, and existing connections may drop when the public address changes.

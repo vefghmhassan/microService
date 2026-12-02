@@ -152,7 +152,15 @@ func keepAlive(c *ssh.Client, every time.Duration) {
 // DialRetry keeps trying until the server's sshd accepts our key; fresh
 // servers take a while before cloud-init has installed it.
 func DialRetry(ctx context.Context, host string, port int, kp *Keypair, knownHostKey string, timeout time.Duration) (*Client, error) {
-	return dialRetryUser(ctx, host, port, "root", kp.Signer, knownHostKey, timeout)
+	return dialRetryUser(ctx, host, port, "root", kp.Signer, knownHostKey, timeout, false)
+}
+
+// DialManaged waits for cloud-init to authorize the application key on a verified AWS host.
+func DialManaged(ctx context.Context, host, user string, kp *Keypair, knownHostKey string, timeout time.Duration) (*Client, error) {
+	if knownHostKey == "" {
+		return nil, errors.New("SSH host fingerprint is required")
+	}
+	return dialRetryUser(ctx, host, 22, user, kp.Signer, knownHostKey, timeout, true)
 }
 
 func DialImported(ctx context.Context, host, user, privateKey, knownHostKey string, timeout time.Duration) (*Client, error) {
@@ -163,10 +171,10 @@ func DialImported(ctx context.Context, host, user, privateKey, knownHostKey stri
 	if err != nil {
 		return nil, errors.New("invalid SSH private key or encrypted key")
 	}
-	return dialRetryUser(ctx, host, 22, user, signer, knownHostKey, timeout)
+	return dialRetryUser(ctx, host, 22, user, signer, knownHostKey, timeout, false)
 }
 
-func dialRetryUser(ctx context.Context, host string, port int, user string, signer ssh.Signer, knownHostKey string, timeout time.Duration) (*Client, error) {
+func dialRetryUser(ctx context.Context, host string, port int, user string, signer ssh.Signer, knownHostKey string, timeout time.Duration, retryAuth bool) (*Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var last error
@@ -176,7 +184,7 @@ func dialRetryUser(ctx context.Context, host string, port int, user string, sign
 			return c, nil
 		}
 		last = err
-		if strings.Contains(err.Error(), "host key changed") || strings.Contains(err.Error(), "unable to authenticate") {
+		if strings.Contains(err.Error(), "host key changed") || (!retryAuth && strings.Contains(err.Error(), "unable to authenticate")) {
 			return nil, err
 		}
 		select {

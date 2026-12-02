@@ -36,6 +36,7 @@ type awsOperation struct {
 	Moved      []uint
 	Moving     uint
 	Lightsail  *lightsailRotation `json:",omitempty"`
+	Provision  *lightsailLaunch   `json:",omitempty"`
 }
 
 func (o *Orchestrator) awsLock(id uint) func() {
@@ -136,7 +137,9 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 		if s.AWSSetup == "" || (op.JobID != 0 && op.JobID != r.Job.ID) {
 			return errors.New("there is no AWS attachment to initialize")
 		}
-		op = awsOperation{JobID: r.Job.ID, Action: "attach", Phase: "bootstrap"}
+		if op.JobID == 0 {
+			op = awsOperation{JobID: r.Job.ID, Action: "attach", Phase: "bootstrap"}
+		}
 	case "stop", "rotate", "traffic":
 		if op.JobID != r.Job.ID {
 			if op.Phase != "" && op.Phase != "complete" {
@@ -215,6 +218,10 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 	}
 	for {
 		switch op.Phase {
+		case lightsailCreate, lightsailWait:
+			if err := o.launchLightsail(ctx, r, s, &op); err != nil {
+				return err
+			}
 		case "bootstrap":
 			return o.bootstrapAWS(ctx, r, s, life, &op)
 		case "suspend":

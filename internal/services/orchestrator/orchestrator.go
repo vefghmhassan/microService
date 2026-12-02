@@ -147,7 +147,13 @@ func New(db *gorm.DB, st *settings.Store, key *sshx.Keypair, engine *jobs.Engine
 	}
 	o.Connect = func(ctx context.Context, s *models.Server) (Remote, string, error) {
 		if s.IsAWS() {
-			c, err := sshx.DialImported(ctx, s.IPv4, s.SSHUser, string(s.SSHPrivateKey), s.SSHHostKey, o.SSHWait)
+			var c *sshx.Client
+			var err error
+			if s.IsLightsail() && s.SSHUser == lightsailSSHUser && s.SSHPrivateKey == "" {
+				c, err = sshx.DialManaged(ctx, s.IPv4, s.SSHUser, key, s.SSHHostKey, o.SSHWait)
+			} else {
+				c, err = sshx.DialImported(ctx, s.IPv4, s.SSHUser, string(s.SSHPrivateKey), s.SSHHostKey, o.SSHWait)
+			}
 			if err != nil {
 				return nil, "", err
 			}

@@ -501,7 +501,7 @@ func NormFamily(f string) string {
 }
 
 // Family is the server's IP family ("v4" when unset).
-func (s *Server) IsAWS() bool { return s.AWSIdentity != "" }
+func (s *Server) IsAWS() bool { return s.AWSIdentity != "" || s.AWSSetup != "" }
 
 func (s *Server) IsLightsail() bool {
 	return s.IsAWS() && s.ProviderAccount != nil && s.ProviderAccount.Type == "aws_lightsail"

@@ -100,7 +100,11 @@ func (o *Orchestrator) bootstrapAWS(ctx context.Context, r *jobs.Run, s *models.
 		return errors.New("Instance باید روشن و دارای IPv4 عمومی باشد")
 	}
 	s.IPv4 = inst.IPv4
-	if err := pinAWSHost(ctx, life, s); err != nil {
+	pinHost := pinAWSHost
+	if op.Provision != nil {
+		pinHost = pinNewLightsailHost
+	}
+	if err := pinHost(ctx, life, s); err != nil {
 		return err
 	}
 	remote, key, err := o.Connect(ctx, s)

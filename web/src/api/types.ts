@@ -217,6 +217,27 @@ export interface Option {
   country?: string
   price_hourly?: number
   price_monthly?: number
+  zones?: string[]
+}
+
+export interface LightsailImage {
+  id: string
+  name: string
+  version?: string
+  min_power: number
+}
+
+export interface LightsailPlan extends Option {
+  cpu_count: number
+  ram_gb: number
+  disk_gb: number
+  transfer_gb: number
+  power: number
+}
+
+export interface LightsailCatalog {
+  images: LightsailImage[]
+  plans: LightsailPlan[]
 }
 
 /** A region of another provider ranked by its distance from a location. */

@@ -29,6 +29,7 @@ type ProvisionParams struct {
 	AccountID uint   `json:"account_id"`
 	Name      string `json:"name"`
 	Region    string `json:"region"`
+	Zone      string `json:"zone,omitempty"`
 	Plan      string `json:"plan"`
 	Image     string `json:"image"`
 	Country   string `json:"country"`

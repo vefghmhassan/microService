@@ -70,12 +70,28 @@ func (a *App) CreateServer(c *fiber.Ctx) error {
 	if !acc.Enabled {
 		return errJSON(c, fiber.StatusBadRequest, "این حساب غیرفعال است")
 	}
-	if providers.IsAWS(acc.Type) {
-		return errJSON(c, fiber.StatusBadRequest, providers.ErrAWSAttachOnly.Error())
-	}
 	count := c.QueryInt("count", 1)
 	if count < 1 || count > 10 {
 		return errJSON(c, fiber.StatusBadRequest, "count must be 1-10")
+	}
+	if acc.Type == "aws_lightsail" {
+		ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+		defer cancel()
+		jobs, err := a.Orch.QueueLightsailProvision(ctx, &acc, p, count, source(c))
+		if err != nil {
+			switch {
+			case errors.Is(err, orchestrator.ErrLightsailSelection):
+				return errJSON(c, fiber.StatusBadRequest, err.Error())
+			case errors.Is(err, orchestrator.ErrLightsailNameInUse), errors.Is(err, orchestrator.ErrLightsailNetworkUnavailable):
+				return errJSON(c, fiber.StatusConflict, err.Error())
+			default:
+				return errJSON(c, fiber.StatusBadGateway, err.Error())
+			}
+		}
+		return c.Status(fiber.StatusAccepted).JSON(jobs)
+	}
+	if providers.IsAWS(acc.Type) {
+		return errJSON(c, fiber.StatusBadRequest, providers.ErrAWSAttachOnly.Error())
 	}
 	var out []*models.Job
 	for i := 0; i < count; i++ {

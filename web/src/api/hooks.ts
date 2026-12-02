@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/
 import { App } from 'antd'
 import { del, get, post, put } from './client'
 import type {
-  BalancerModes, CDNAddon, Certificate, CheckRun, CleanIPList, CloudflareAccount, CloudflareZone, Dashboard, IPAddress, Job, Link, LiveStatus, Location, LocationGroup, NearRegion, NodesOverview, Option, ProviderAccount, ProviderBilling,
+  BalancerModes, CDNAddon, Certificate, CheckRun, CleanIPList, CloudflareAccount, CloudflareZone, Dashboard, IPAddress, Job, LightsailCatalog, Link, LiveStatus, Location, LocationGroup, NearRegion, NodesOverview, Option, ProviderAccount, ProviderBilling,
   ProviderType, Server, ServerEvent, ServerInbounds, Settings, SmartProfile, SmartRule, SmartUpload, TemplateResponse,
   UpdateBackup, UpdateBranch, UpdateCommit, UpdateOp, UpdateStatus, UpdateVersion,
 } from './types'
@@ -73,6 +73,12 @@ export const usePlans = (accountId?: number, region?: string) =>
     queryKey: ['providers', accountId, 'plans', region],
     queryFn: () => get<Option[]>(`/providers/${accountId}/plans?region=${encodeURIComponent(region ?? '')}`),
     enabled: !!accountId && !!region, staleTime: 600_000,
+  })
+export const useLightsailCatalog = (accountId?: number, region?: string) =>
+  useQuery({
+    queryKey: ['providers', accountId, 'lightsail-catalog', region],
+    queryFn: () => get<LightsailCatalog>(`/providers/${accountId}/lightsail-catalog?region=${encodeURIComponent(region ?? '')}`),
+    enabled: !!accountId && !!region, staleTime: 60_000, retry: false,
   })
 export const useJobs = (q = '') => useQuery({ queryKey: keys.jobs(q), queryFn: () => get<Job[]>(`/jobs${q ? '?' + q : ''}`) })
 export const useJob = (id: number | null) =>

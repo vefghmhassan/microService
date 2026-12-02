@@ -18,6 +18,31 @@ import (
 	"microserver/internal/services/secret"
 )
 
+func (a *App) LightsailCatalog(c *fiber.Ctx) error {
+	acc, err := a.account(c)
+	if err != nil {
+		return err
+	}
+	if acc.Type != "aws_lightsail" || !acc.Enabled {
+		return errJSON(c, fiber.StatusBadRequest, "an enabled Lightsail account is required")
+	}
+	p, err := a.Orch.Provider(acc)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	launch, ok := p.(providers.LightsailProvisioner)
+	if !ok || c.Query("region") == "" {
+		return errJSON(c, fiber.StatusBadRequest, "a Lightsail region is required")
+	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+	defer cancel()
+	catalog, err := launch.LightsailCatalog(ctx, c.Query("region"))
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	return c.JSON(catalog)
+}
+
 func (a *App) ProviderInstances(c *fiber.Ctx) error {
 	acc, err := a.account(c)
 	if err != nil {

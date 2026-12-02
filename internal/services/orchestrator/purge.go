@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -68,6 +69,17 @@ func (o *Orchestrator) QueueAWSPurge(acc *models.ProviderAccount, confirmation, 
 	}
 	if pending != nil {
 		return pending, nil
+	}
+	if acc.Type == "aws_lightsail" {
+		var creating int64
+		if err := o.DB.Model(&models.Job{}).Joins("JOIN servers ON servers.id = jobs.server_id").
+			Where("servers.provider_account_id = ? AND servers.aws_identity = '' AND servers.aws_setup <> '' AND jobs.kind = ? AND jobs.status IN ?",
+				acc.ID, KindAWSPower, []string{models.JobQueued, models.JobRunning}).Count(&creating).Error; err != nil {
+			return nil, err
+		}
+		if creating > 0 {
+			return nil, errors.New("wait for Lightsail creation to finish before deleting the account")
+		}
 	}
 	wasEnabled := acc.Enabled
 	if err := o.DB.Model(acc).Update("enabled", false).Error; err != nil {
@@ -300,22 +312,51 @@ func (o *Orchestrator) purgeProvider(ctx context.Context, r *jobs.Run) error {
 func (o *Orchestrator) purgeAWSInstance(ctx context.Context, r *jobs.Run, s *models.Server, life providers.AWSLifecycle) error {
 	unlock := o.awsLock(s.ID)
 	defer unlock()
+	if err := o.DB.Preload("ProviderAccount").First(s, s.ID).Error; err != nil {
+		return err
+	}
 	if !s.IsAWS() || s.ProviderRef == "" {
 		return ErrAWSDeleteProtected
+	}
+	identity := s.AWSIdentity
+	if identity == "" {
+		var op awsOperation
+		if err := json.Unmarshal([]byte(s.AWSOperation), &op); err != nil || op.Provision == nil || op.Provision.Token == "" {
+			return ErrAWSDeleteProtected
+		}
+		launch, err := o.lightsailProvisioner(s.ProviderAccount)
+		if err != nil {
+			return err
+		}
+		inst, err := launch.OwnedLightsail(ctx, s.ProviderRef, op.Provision.Token)
+		switch {
+		case errors.Is(err, providers.ErrNotFound), errors.Is(err, providers.ErrLightsailOwnership):
+		case err != nil:
+			return err
+		default:
+			identity = inst.Identity
+		}
 	}
 	if err := o.DB.Model(s).Update("status", models.ServerDeleting).Error; err != nil {
 		return err
 	}
-	terminateCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
-	err := life.Purge(terminateCtx, s.ProviderRef, s.AWSIdentity)
-	cancel()
+	var err error
+	if identity != "" {
+		terminateCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+		err = life.Purge(terminateCtx, s.ProviderRef, identity)
+		cancel()
+	}
 	if err != nil && !errors.Is(err, providers.ErrNotFound) {
 		s.Status, s.LastError = models.ServerAWSRecovery, truncate(err.Error(), 500)
 		updateErr := o.DB.Model(s).Select("status", "last_error").Updates(s).Error
 		r.PublishServer(s)
 		return errors.Join(err, updateErr)
 	}
-	r.Info("%s: confirmed removed from AWS", s.ProviderRef)
+	if identity == "" {
+		r.Info("%s: no matching instance to remove from AWS", s.ProviderRef)
+	} else {
+		r.Info("%s: confirmed removed from AWS", s.ProviderRef)
+	}
 	o.retire(ctx, r, s, true)
 	return o.DB.Model(s).Update("status", models.ServerDeleted).Error
 }

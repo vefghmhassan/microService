@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -178,12 +179,20 @@ func (p *awsProvider) Regions(ctx context.Context) ([]Option, error) {
 			out = append(out, Option{ID: region.Name, Name: region.Name})
 		}
 	} else {
-		r, err := lightsail.NewFromConfig(p.cfg).GetRegions(ctx, &lightsail.GetRegionsInput{})
+		r, err := lightsail.NewFromConfig(p.cfg).GetRegions(ctx, &lightsail.GetRegionsInput{IncludeAvailabilityZones: aws.Bool(true)})
 		if err != nil {
 			return nil, err
 		}
 		for _, v := range r.Regions {
-			out = append(out, Option{ID: string(v.Name), Name: aws.ToString(v.DisplayName)})
+			region := Option{ID: string(v.Name), Name: aws.ToString(v.DisplayName)}
+			for _, zone := range v.AvailabilityZones {
+				name, state := aws.ToString(zone.ZoneName), aws.ToString(zone.State)
+				if name != "" && (state == "" || state == "available") {
+					region.Zones = append(region.Zones, name)
+				}
+			}
+			slices.Sort(region.Zones)
+			out = append(out, region)
 		}
 	}
 	return out, nil
