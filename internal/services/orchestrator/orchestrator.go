@@ -49,6 +49,7 @@ const (
 	KindPurgeProvider = "purge_provider"
 	KindUnpublish     = "unpublish"
 	KindAWSPower      = "aws_power"
+	KindAWSDetach     = "aws_detach"
 	KindAWSPublishAll = "aws_publish_all"
 
 	KindLightsailNetwork = "lightsail_network"
@@ -229,6 +230,7 @@ func (o *Orchestrator) Register() {
 	o.Engine.Register(KindProvision, o.provision)
 	o.Engine.Register(KindRotate, o.rotate)
 	o.Engine.Register(KindAWSPower, o.awsPower)
+	o.Engine.Register(KindAWSDetach, o.awsDetach)
 	o.Engine.Register(KindLightsailNetwork, o.lightsailNetworkJob)
 	o.Engine.Register(KindAWSPublishAll, o.awsPublishAll)
 	o.Engine.Register(KindCheck, o.check)
@@ -273,6 +275,9 @@ func (o *Orchestrator) loadServer(r *jobs.Run) (*models.Server, error) {
 	var s models.Server
 	if err := o.DB.Preload("ProviderAccount").First(&s, *r.Job.ServerID).Error; err != nil {
 		return nil, fmt.Errorf("server %d: %w", *r.Job.ServerID, err)
+	}
+	if isAWSServer(&s) && (s.Status == models.ServerDeleted || s.Status == models.ServerDeleting) {
+		return nil, errors.New("AWS server is being removed or is already deleted")
 	}
 	if s.ProviderAccount == nil {
 		return nil, errors.New("server has no provider account")

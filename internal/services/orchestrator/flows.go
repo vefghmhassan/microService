@@ -1413,6 +1413,12 @@ func (o *Orchestrator) delete(ctx context.Context, r *jobs.Run) error {
 // live server still uses, such as a name a replacement took over. A server
 // that never uploaded and never had configs handed to it is left alone.
 func (o *Orchestrator) retire(ctx context.Context, r *jobs.Run, s *models.Server, _ bool) {
+	o.retireResources(ctx, r, s)
+	s.Status = models.ServerDeleted
+	o.save(r, s, "status")
+}
+
+func (o *Orchestrator) retireResources(ctx context.Context, r *jobs.Run, s *models.Server) {
 	o.DB.Model(&models.IPAddress{}).Where("server_id = ? AND status = ?", s.ID, models.IPInUse).
 		Updates(map[string]any{"status": models.IPReleased, "server_id": nil})
 	o.removeDNS(ctx, r, s)
@@ -1427,8 +1433,6 @@ func (o *Orchestrator) retire(ctx context.Context, r *jobs.Run, s *models.Server
 			o.retireCleanConfigs(ctx, r, s.CDNHostname, true)
 		}
 	}
-	s.Status = models.ServerDeleted
-	o.save(r, s, "status")
 }
 
 // ---- versions ----

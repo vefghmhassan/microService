@@ -11,12 +11,32 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"golang.org/x/crypto/ssh"
+	"gorm.io/gorm"
 
 	"microserver/internal/models"
 	"microserver/internal/services/orchestrator"
 	"microserver/internal/services/providers"
 	"microserver/internal/services/secret"
 )
+
+func (a *App) DetachAWS(c *fiber.Ctx) error {
+	id, err := idParam(c)
+	if err != nil {
+		return err
+	}
+	j, err := a.Orch.QueueAWSDetach(id, source(c))
+	switch {
+	case err == nil:
+		return c.Status(fiber.StatusAccepted).JSON(j)
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return errJSON(c, fiber.StatusNotFound, "server not found")
+	case errors.Is(err, orchestrator.ErrAWSDetachOnly), errors.Is(err, orchestrator.ErrServerAlreadyDeleted),
+		errors.Is(err, orchestrator.ErrAWSPurgePending):
+		return errJSON(c, fiber.StatusConflict, err.Error())
+	default:
+		return err
+	}
+}
 
 func (a *App) LightsailCatalog(c *fiber.Ctx) error {
 	acc, err := a.account(c)

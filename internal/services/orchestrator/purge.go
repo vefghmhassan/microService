@@ -70,6 +70,15 @@ func (o *Orchestrator) QueueAWSPurge(acc *models.ProviderAccount, confirmation, 
 	if pending != nil {
 		return pending, nil
 	}
+	var detaching int64
+	if err := o.DB.Model(&models.Job{}).Joins("JOIN servers ON servers.id = jobs.server_id").
+		Where("servers.provider_account_id = ? AND jobs.kind = ? AND jobs.status IN ?", acc.ID,
+			KindAWSDetach, []string{models.JobQueued, models.JobRunning}).Count(&detaching).Error; err != nil {
+		return nil, err
+	}
+	if detaching > 0 {
+		return nil, ErrAWSDetachPending
+	}
 	if acc.Type == "aws_lightsail" {
 		var creating int64
 		if err := o.DB.Model(&models.Job{}).Joins("JOIN servers ON servers.id = jobs.server_id").
@@ -93,10 +102,7 @@ func (o *Orchestrator) QueueAWSPurge(acc *models.ProviderAccount, confirmation, 
 }
 
 func (o *Orchestrator) protectedAWS(s *models.Server) error {
-	if s.IsAWS() {
-		return ErrAWSDeleteProtected
-	}
-	if s.ProviderAccount != nil && providers.IsAWS(s.ProviderAccount.Type) {
+	if isAWSServer(s) {
 		return ErrAWSDeleteProtected
 	}
 	return nil

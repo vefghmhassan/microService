@@ -37,6 +37,7 @@ export const jobKind: Record<string, string> = {
   sync_all: 'همگام‌سازی همه',
   upload: 'بارگذاری در vpn-pannel',
   delete: 'حذف سرور',
+  aws_detach: 'حذف AWS از فهرست',
   xray_version: 'تغییر هسته Xray',
   panel_version: 'تغییر نسخه پنل',
   check_all: 'چک همه سرورها',

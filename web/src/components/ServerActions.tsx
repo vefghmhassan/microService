@@ -6,7 +6,7 @@ import { minutesLabel } from '../lib/format'
 import type { Job, Server } from '../api/types'
 import { publicIP } from './ServerIP'
 import { awsPanelAvailable, isAWSServer, usesLightsailStaticIP } from '../lib/aws'
-import { canRun, menuActions } from './serverMenu'
+import { awsDetachAction, canRun, menuActions } from './serverMenu'
 
 /**
  * ServerActions is the action bar for one server. "Rotate IP" is the main
@@ -33,7 +33,7 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
   const busy = ['creating', 'rotating', 'installing', 'configuring', 'deleting', 'stopping', 'starting'].includes(server.status)
   const canKeep = server.provider_account?.capabilities?.can_keep_old_ip
 
-  const more = menuActions.filter((a) => a.show(server)).flatMap((a) => [
+  const more = menuActions.filter((a) => a.show(server) && (awsAvailable || a.key === awsDetachAction)).flatMap((a) => [
     ...(a.divider ? [{ type: 'divider' as const }] : []),
     { key: a.key, icon: a.icon, label: a.label(server, delay), danger: a.danger, disabled: !canRun(a, server) },
   ])
@@ -49,7 +49,7 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
       }
     }
     if (a?.confirm) {
-      Modal.confirm({
+      modal.confirm({
         title: a.confirm.title(`سرور ${server.name}`), content: a.confirm.content(delay),
         okText: a.confirm.okText, okButtonProps: { danger: a.danger }, cancelText: 'انصراف',
         onOk: go,
@@ -77,11 +77,11 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
           onOk: () => run.mutateAsync({ action: 'stop' }),
         })}>خاموش کردن</Button>
       )}
-      {(!aws || awsAvailable) && <Space.Compact>
-        <Button type="primary" icon={<SwapOutlined />} aria-label="تعویض IP" disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
+      {more.length > 0 && <Space.Compact>
+        {awsAvailable && <Button type="primary" icon={<SwapOutlined />} aria-label="تعویض IP" disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
           {compact ? null : 'تعویض IP'}
-        </Button>
-        {!compact && (
+        </Button>}
+        {awsAvailable && !compact && (
           <Button icon={<ReloadOutlined />} disabled={server.status === 'deleted'} loading={run.isPending && run.variables?.action === 'check'} onClick={() => run.mutate({ action: 'check' })}>
             چک
           </Button>

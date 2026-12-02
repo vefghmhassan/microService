@@ -31,6 +31,8 @@ export interface MenuAction {
 
 const installed = (s: Server) => s.xui_port > 0
 
+export const awsDetachAction = 'aws-detach'
+
 export const menuActions: MenuAction[] = [
   { key: 'check', icon: <RadarChartOutlined />, label: () => 'چک از ایران', show: () => true },
   { key: 'sync', icon: <SyncOutlined />, label: () => 'اعمال تمپلیت', show: () => true, ok: installed },
@@ -76,7 +78,15 @@ export const menuActions: MenuAction[] = [
     key: 'delete', icon: <DeleteOutlined />, label: () => 'حذف سرور', show: (s) => !isAWSServer(s), danger: true,
     confirm: { title: (w) => `${w} حذف شود؟`, content: () => 'سرور در ارائه‌دهنده حذف و کانفیگ‌های آن در vpn-pannel غیرفعال می‌شوند.', okText: 'حذف' },
   },
+  {
+    key: awsDetachAction, icon: <DisconnectOutlined />, label: () => 'حذف AWS از فهرست', show: isAWSServer, danger: true,
+    confirm: {
+      title: (w) => `${w} از فهرست حذف شود؟`, okText: 'حذف از فهرست',
+      content: () => 'همگام‌سازی این سرور متوقف می‌شود و پنل برای پاک‌کردن کانفیگ‌های منتشرشده و رکوردهای DNS مدیریت‌شده تلاش می‌کند. ماشین و منابع آن در حساب AWS باقی می‌مانند.',
+    },
+  },
 ]
 
 /** Whether action a can run on s right now. */
-export const canRun = (a: MenuAction, s: Server) => s.status !== 'deleted' && awsPanelAvailable(s) && a.show(s) && (a.ok?.(s) ?? true)
+export const canRun = (a: MenuAction, s: Server) =>
+  s.status !== 'deleted' && (a.key === awsDetachAction || awsPanelAvailable(s)) && a.show(s) && (a.ok?.(s) ?? true)
