@@ -389,26 +389,59 @@ func (o *Orchestrator) finishLightsailRotation(r *jobs.Run, s *models.Server, op
 	return nil
 }
 
+const (
+	lightsailIPv4WaitTimeout = 2 * time.Minute
+	lightsailIPv4ReadTimeout = 30 * time.Second
+)
+
 func (o *Orchestrator) awaitLightsailIPv4(ctx context.Context, life providers.AWSLifecycle, api providers.LightsailStaticIPs, s *models.Server, expected providers.LightsailStaticIP) (providers.AWSInstance, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	wait, cancel := context.WithTimeout(ctx, lightsailIPv4WaitTimeout)
 	defer cancel()
-	for {
-		inst, ready, err := inspectLightsailPublicIPv4(ctx, life, api, s, expected)
-		if err != nil || ready {
+	var last providers.AWSInstance
+	var lastReadErr error
+	for wait.Err() == nil {
+		inst, ready, err := inspectLightsailPublicIPv4(wait, life, api, s, expected)
+		if ctx.Err() != nil {
+			return inst, ctx.Err()
+		}
+		if ready {
+			return inst, nil
+		}
+		if err != nil && !lightsailAddressReadTimedOut(err) {
 			return inst, err
 		}
-		if err := sleep(ctx, min(3*time.Second, o.RetryDelay)); err != nil {
-			want := "a dynamic IPv4"
-			if expected.Name != "" {
-				want = fmt.Sprintf("Static IP %s (%s) attached", expected.Name, expected.Address)
-			}
-			return inst, fmt.Errorf("waiting for the public IPv4 on Lightsail (expected %s, instance reports %q with static=%t): %w", want, inst.IPv4, inst.StaticIPv4, err)
+		if inst.Identity != "" {
+			last = inst
 		}
+		lastReadErr = err
+		_ = sleep(wait, min(3*time.Second, o.RetryDelay))
 	}
+	if ctx.Err() != nil {
+		return last, ctx.Err()
+	}
+	want := "a dynamic IPv4"
+	if expected.Name != "" {
+		want = fmt.Sprintf("Static IP %s (%s) attached", expected.Name, expected.Address)
+	}
+	observation := "AWS instance state could not be read"
+	if last.Identity != "" {
+		observation = fmt.Sprintf("last instance IPv4 %q with static=%t", last.IPv4, last.StaticIPv4)
+	}
+	if lastReadErr != nil {
+		observation += "; last AWS read failed: " + lastReadErr.Error()
+	}
+	return last, fmt.Errorf("waiting for the public IPv4 on Lightsail (expected %s, %s): %w", want, observation, wait.Err())
+}
+
+func lightsailAddressReadTimedOut(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
 }
 
 func inspectLightsailPublicIPv4(ctx context.Context, life providers.AWSLifecycle, api providers.LightsailStaticIPs, s *models.Server, expected providers.LightsailStaticIP) (providers.AWSInstance, bool, error) {
-	inst, err := inspectAWS(ctx, life, s)
+	read, cancel := context.WithTimeout(ctx, lightsailIPv4ReadTimeout)
+	inst, err := inspectAWS(read, life, s)
+	cancel()
 	if err != nil && !(inst.Identity == s.AWSIdentity && inst.Issue == providers.AWSNoPublicIPv4) {
 		return inst, false, err
 	}
@@ -425,7 +458,9 @@ func inspectLightsailPublicIPv4(ctx context.Context, life providers.AWSLifecycle
 	// The instance can report stale IP fields after the Static IP resource
 	// shows the attachment. Use the resource to verify the exact binding.
 	_, instance, _ := strings.Cut(s.ProviderRef, "/")
-	actual, _, attached, err := observeLightsailIP(ctx, api, s, instance, providers.LightsailAttachIP, expected)
+	read, cancel = context.WithTimeout(ctx, lightsailIPv4ReadTimeout)
+	actual, _, attached, err := observeLightsailIP(read, api, s, instance, providers.LightsailAttachIP, expected)
+	cancel()
 	if err != nil {
 		return inst, false, fmt.Errorf("check attachment of Lightsail Static IP %s: %w", expected.Name, err)
 	}
