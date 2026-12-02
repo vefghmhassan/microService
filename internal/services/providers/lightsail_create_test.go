@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/lightsail/types"
 )
 
 func TestLightsailCatalogReadsZonesAndPaginatedHardware(t *testing.T) {
@@ -121,5 +122,40 @@ func TestLightsailCreateSendsSelectionAndChecksOwnership(t *testing.T) {
 	}
 	if _, err := p.OwnedLightsail(ctx, ref, "other"); !errors.Is(err, ErrLightsailOwnership) {
 		t.Fatalf("external instance: %v", err)
+	}
+}
+
+func TestLightsailCreateExplainsAWSInstanceQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		quota         bool
+	}{
+		{"zero quota", "Sorry, you've reached your maximum limit of Lightsail Instances : 0. If you're new to Lightsail, please try again later.", true},
+		{"invalid plan", "Bundle not supported in this Availability Zone", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+				w.Header().Set("X-Amzn-RequestId", "quota-request-fixture")
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"__type":"InvalidInputException","message":%q}`, tc.message)
+			}))
+			defer server.Close()
+			p := &awsProvider{typ: "aws_lightsail", cfg: aws.Config{
+				Region: "us-east-1", BaseEndpoint: aws.String(server.URL), HTTPClient: server.Client(),
+				Credentials: credentials.NewStaticCredentialsProvider("fixture", "fixture", ""),
+			}}
+			err := p.CreateLightsail(context.Background(), LightsailCreateRequest{
+				Ref: "us-east-1/server", Zone: "us-east-1a", Image: "debian_12", Plan: "nano", Token: "owner",
+			})
+			var invalid *types.InvalidInputException
+			if !errors.As(err, &invalid) || invalid.ErrorMessage() != tc.message || !strings.Contains(err.Error(), "quota-request-fixture") {
+				t.Fatalf("original AWS error or request ID lost: %v", err)
+			}
+			hasHint := strings.Contains(err.Error(), "سقف اعلام‌شده 0") && strings.Contains(err.Error(), "us-east-1")
+			if hasHint != tc.quota {
+				t.Fatalf("unexpected quota hint: %v", err)
+			}
+		})
 	}
 }

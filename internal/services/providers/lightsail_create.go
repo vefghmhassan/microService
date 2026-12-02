@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -53,6 +54,7 @@ type LightsailProvisioner interface {
 const lightsailProvisionTag = "microserver:provision"
 
 var ErrLightsailOwnership = errors.New("Lightsail instance name is already in use by another resource")
+var lightsailInstanceLimit = regexp.MustCompile(`(?i)\bmaximum limit of Lightsail Instances\s*:\s*([0-9]+)\b`)
 
 func (p *awsProvider) LightsailCatalog(ctx context.Context, region string) (LightsailCatalog, error) {
 	catalog := LightsailCatalog{Images: []LightsailImage{}, Plans: []LightsailPlan{}}
@@ -140,6 +142,13 @@ func (p *awsProvider) CreateLightsail(ctx context.Context, req LightsailCreateRe
 		Tags: []types.Tag{{Key: aws.String(lightsailProvisionTag), Value: aws.String(req.Token)}},
 	})
 	if err != nil {
+		// CreateInstances also uses InvalidInputException for ordinary validation errors.
+		var invalid *types.InvalidInputException
+		if errors.As(err, &invalid) {
+			if match := lightsailInstanceLimit.FindStringSubmatch(invalid.ErrorMessage()); match != nil {
+				return fmt.Errorf("AWS ساخت سرور Lightsail در %s را به‌دلیل سهمیه رد کرد. سقف اعلام‌شده %s است. سهمیهٔ Instances را در AWS بررسی کنید و پس از رفع محدودیت، «ادامهٔ عملیات AWS» را بزنید: %w", cfg.Region, match[1], err)
+			}
+		}
 		return err
 	}
 	for _, op := range result.Operations {
