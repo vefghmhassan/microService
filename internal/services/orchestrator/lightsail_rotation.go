@@ -214,7 +214,7 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 				}
 				continue
 			}
-			inst, err := o.awaitLightsailIPv4(ctx, life, s, ip)
+			inst, err := o.awaitLightsailIPv4(ctx, life, api, s, rot.Candidate)
 			if err != nil {
 				if ctx.Err() != nil {
 					return err
@@ -280,7 +280,7 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 			}
 		case lightsailVerifyRollback:
 			r.Step("verify the restored Lightsail address")
-			inst, err := o.awaitLightsailIPv4(ctx, life, s, rot.Original.Address)
+			inst, err := o.awaitLightsailIPv4(ctx, life, api, s, rot.Original)
 			if err != nil {
 				return err
 			}
@@ -317,7 +317,7 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 				return err
 			}
 		case "publish":
-			if err := confirmLightsailPublicationIP(ctx, life, s, true); err != nil {
+			if err := confirmLightsailPublicationIP(ctx, life, api, s, rot.Candidate); err != nil {
 				return err
 			}
 			if err := o.publishAWSAddress(ctx, r, s, op, targets); err != nil {
@@ -349,7 +349,7 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 			}
 			return nil
 		case lightsailPublishRollback:
-			if err := confirmLightsailPublicationIP(ctx, life, s, rot.Original.ARN != ""); err != nil {
+			if err := confirmLightsailPublicationIP(ctx, life, api, s, rot.Original); err != nil {
 				return err
 			}
 			if err := o.publishAWSAddress(ctx, r, s, op, targets); err != nil {
@@ -367,12 +367,12 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 	}
 }
 
-func confirmLightsailPublicationIP(ctx context.Context, life providers.AWSLifecycle, s *models.Server, static bool) error {
-	inst, err := inspectAWS(ctx, life, s)
+func confirmLightsailPublicationIP(ctx context.Context, life providers.AWSLifecycle, api providers.LightsailStaticIPs, s *models.Server, expected providers.LightsailStaticIP) error {
+	inst, ready, err := inspectLightsailPublicIPv4(ctx, life, api, s, expected)
 	if err != nil {
 		return err
 	}
-	if inst.Status != "running" || inst.IPv4 != s.IPv4 || inst.StaticIPv4 != static {
+	if !ready || inst.IPv4 != s.IPv4 {
 		return errors.New("the verified Lightsail address changed before publication")
 	}
 	return nil
@@ -389,25 +389,53 @@ func (o *Orchestrator) finishLightsailRotation(r *jobs.Run, s *models.Server, op
 	return nil
 }
 
-func (o *Orchestrator) awaitLightsailIPv4(ctx context.Context, life providers.AWSLifecycle, s *models.Server, expected string) (providers.AWSInstance, error) {
+func (o *Orchestrator) awaitLightsailIPv4(ctx context.Context, life providers.AWSLifecycle, api providers.LightsailStaticIPs, s *models.Server, expected providers.LightsailStaticIP) (providers.AWSInstance, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	for {
-		inst, err := inspectAWS(ctx, life, s)
-		if err != nil && !(inst.Identity == s.AWSIdentity && inst.Issue == providers.AWSNoPublicIPv4) {
+		inst, ready, err := inspectLightsailPublicIPv4(ctx, life, api, s, expected)
+		if err != nil || ready {
 			return inst, err
 		}
-		if inst.Status != "running" {
-			return inst, errors.New("the original Lightsail instance is no longer running")
-		}
-		if (expected == "" && !inst.StaticIPv4 && net.ParseIP(inst.IPv4).To4() != nil) ||
-			(expected != "" && inst.StaticIPv4 && inst.IPv4 == expected) {
-			return inst, nil
-		}
 		if err := sleep(ctx, min(3*time.Second, o.RetryDelay)); err != nil {
-			return inst, fmt.Errorf("waiting for the public IPv4 on Lightsail: %w", err)
+			want := "a dynamic IPv4"
+			if expected.Name != "" {
+				want = fmt.Sprintf("Static IP %s (%s) attached", expected.Name, expected.Address)
+			}
+			return inst, fmt.Errorf("waiting for the public IPv4 on Lightsail (expected %s, instance reports %q with static=%t): %w", want, inst.IPv4, inst.StaticIPv4, err)
 		}
 	}
+}
+
+func inspectLightsailPublicIPv4(ctx context.Context, life providers.AWSLifecycle, api providers.LightsailStaticIPs, s *models.Server, expected providers.LightsailStaticIP) (providers.AWSInstance, bool, error) {
+	inst, err := inspectAWS(ctx, life, s)
+	if err != nil && !(inst.Identity == s.AWSIdentity && inst.Issue == providers.AWSNoPublicIPv4) {
+		return inst, false, err
+	}
+	if inst.Status != "running" {
+		return inst, false, errors.New("the original Lightsail instance is no longer running")
+	}
+	if expected == (providers.LightsailStaticIP{}) {
+		return inst, !inst.StaticIPv4 && net.ParseIP(inst.IPv4).To4() != nil, nil
+	}
+	if expected.Name == "" || expected.ARN == "" || net.ParseIP(expected.Address).To4() == nil {
+		return inst, false, errors.New("the saved Lightsail Static IP is incomplete")
+	}
+
+	// The instance can report stale IP fields after the Static IP resource
+	// shows the attachment. Use the resource to verify the exact binding.
+	_, instance, _ := strings.Cut(s.ProviderRef, "/")
+	actual, _, attached, err := observeLightsailIP(ctx, api, s, instance, providers.LightsailAttachIP, expected)
+	if err != nil {
+		return inst, false, fmt.Errorf("check attachment of Lightsail Static IP %s: %w", expected.Name, err)
+	}
+	if actual.Address != expected.Address {
+		return inst, false, fmt.Errorf("Lightsail Static IP %s changed address from %s to %s", expected.Name, expected.Address, actual.Address)
+	}
+	if attached {
+		inst.IPv4, inst.StaticIPv4, inst.Issue = actual.Address, true, ""
+	}
+	return inst, attached, nil
 }
 
 func (o *Orchestrator) lockLightsailAccount(ctx context.Context, key string) (func(), error) {

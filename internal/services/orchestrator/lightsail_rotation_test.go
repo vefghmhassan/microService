@@ -21,6 +21,15 @@ type mockLightsailIPs struct {
 	failAllocate error
 	failAttach   error
 	loseAllocate bool
+	instanceView func(providers.AWSInstance) providers.AWSInstance
+}
+
+func (m *mockLightsailIPs) Inspect(ctx context.Context, ref string) (providers.AWSInstance, error) {
+	inst, err := m.mockAWS.Inspect(ctx, ref)
+	if err == nil && m.instanceView != nil {
+		inst = m.instanceView(inst)
+	}
+	return inst, err
 }
 
 func (m *mockLightsailIPs) AttachedStaticIP(_ context.Context, ref, _ string) (providers.LightsailStaticIP, error) {
@@ -160,6 +169,52 @@ func TestLightsailStaticIPRoutesManualFilteredAndTrafficRotations(t *testing.T) 
 				t.Fatalf("unexpected traffic counter after %s: %d", test.action, s.TrafficUp)
 			}
 		})
+	}
+}
+
+func TestLightsailStaticIPPublishesWithStaleInstanceAddress(t *testing.T) {
+	for _, reportedIP := range []string{"198.51.100.10", ""} {
+		t.Run(fmt.Sprintf("instance reports %q", reportedIP), func(t *testing.T) {
+			o, m, dest, s := setupLightsailIPs(t, false, false)
+			m.instanceView = func(inst providers.AWSInstance) providers.AWSInstance {
+				if inst.StaticIPv4 {
+					inst.IPv4, inst.StaticIPv4 = reportedIP, false
+					if reportedIP == "" {
+						inst.Issue = providers.AWSNoPublicIPv4
+					}
+				}
+				return inst
+			}
+			var verifiedIP string
+			o.Check = func(_ context.Context, ip string, port int) *checker.Result {
+				verifiedIP = ip
+				return &checker.Result{Host: ip, Port: port, Verdict: checker.Healthy, OK: true}
+			}
+			runLightsailJob(t, o, s, "rotate", "panel", models.JobDone)
+			ip := m.instances[s.ProviderRef].IPv4
+			want := []providers.LightsailIPAction{providers.LightsailAllocateIP, providers.LightsailAttachIP}
+			if s.Status != models.ServerActive || s.IPv4 != ip || verifiedIP != ip || s.UploadedIP != ip ||
+				len(dest.replaced) != 1 || !slices.Equal(m.changes, want) {
+				t.Fatalf("expected attached address %s, got server %s (%s), verified %s, published %s, actions %v", ip, s.IPv4, s.Status, verifiedIP, s.UploadedIP, m.changes)
+			}
+		})
+	}
+}
+
+func TestLightsailStaticIPRechecksAttachmentBeforePublication(t *testing.T) {
+	o, m, dest, s := setupLightsailIPs(t, false, false)
+	previous := s.UploadedIP
+	o.Check = func(_ context.Context, ip string, port int) *checker.Result {
+		for name, row := range m.ips {
+			row.AttachedTo = ""
+			m.ips[name] = row
+		}
+		return &checker.Result{Host: ip, Port: port, Verdict: checker.Healthy, OK: true}
+	}
+	runLightsailJob(t, o, s, "rotate", "panel", models.JobFailed)
+	if s.Status != models.ServerAWSRecovery || s.UploadedIP != previous || len(dest.replaced) != 0 ||
+		!strings.Contains(s.LastError, "verified Lightsail address changed before publication") {
+		t.Fatalf("detached address was not rejected before publication: %s %s %q", s.Status, s.UploadedIP, s.LastError)
 	}
 }
 
