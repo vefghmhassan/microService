@@ -23,7 +23,9 @@ import (
 
 	"microserver/internal/jobs"
 	"microserver/internal/models"
+	"microserver/internal/services/linkgen"
 	"microserver/internal/services/orchestrator"
+	"microserver/internal/services/providers"
 	"microserver/internal/services/settings"
 )
 
@@ -151,6 +153,42 @@ func (m *Manager) Notify(text string) {
 	}
 }
 
+// NotifyServer sends text about one server to every allowed chat, with
+// buttons to change its IP, replace it, delete it or open it. The buttons go
+// through the same confirmations as the server menu.
+func (m *Manager) NotifyServer(s *models.Server, text string) {
+	if !m.Settings.Bool(settings.TelegramNotify) {
+		return
+	}
+	m.mu.Lock()
+	b := m.b
+	chats := make([]int64, 0, len(m.chats))
+	for id := range m.chats {
+		chats = append(chats, id)
+	}
+	m.mu.Unlock()
+	if b == nil {
+		return
+	}
+	kb := &tgm.InlineKeyboardMarkup{InlineKeyboard: [][]tgm.InlineKeyboardButton{
+		{{Text: "🔄 تعویض IP", CallbackData: fmt.Sprintf("rot:%d", s.ID)}, {Text: "♻️ جایگزینی سرور", CallbackData: fmt.Sprintf("rpl:%d", s.ID)}},
+		{{Text: "🗑 حذف", CallbackData: fmt.Sprintf("del:%d", s.ID)}, {Text: "🖥 جزئیات", CallbackData: fmt.Sprintf("srv:%d", s.ID)}},
+	}}
+	if s.IsAWS() {
+		kb.InlineKeyboard = [][]tgm.InlineKeyboardButton{{
+			{Text: "🔄 تعویض IP", CallbackData: fmt.Sprintf("rot:%d", s.ID)},
+			{Text: "🖥 جزئیات", CallbackData: fmt.Sprintf("srv:%d", s.ID)},
+		}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, id := range chats {
+		if _, err := b.SendMessage(ctx, &tg.SendMessageParams{ChatID: id, Text: text, ReplyMarkup: kb}); err != nil {
+			log.Printf("telegram notify %d: %v", id, err)
+		}
+	}
+}
+
 // Test sends a message to every allowed chat and reports the first failure.
 func (m *Manager) Test() error {
 	m.mu.Lock()
@@ -174,6 +212,47 @@ func (m *Manager) Test() error {
 		}
 	}
 	return nil
+}
+
+// maxDocument is Telegram's upload limit for bots.
+const maxDocument = 50 << 20
+
+// SendDocument sends a file to every allowed chat (regardless of the
+// notification switch) and reports the first failure.
+func (m *Manager) SendDocument(name string, data []byte, caption string) error {
+	m.mu.Lock()
+	b := m.b
+	chats := make([]int64, 0, len(m.chats))
+	for id := range m.chats {
+		chats = append(chats, id)
+	}
+	m.mu.Unlock()
+	if b == nil {
+		return errors.New("توکن ربات تنظیم نشده است")
+	}
+	if len(chats) == 0 {
+		return errors.New("هیچ chat id مجازی تنظیم نشده")
+	}
+	if len(data) > maxDocument {
+		return fmt.Errorf("حجم فایل (%d MB) از سقف ۵۰ مگابایتی تلگرام بیشتر است", len(data)>>20)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var first error
+	for _, id := range chats {
+		_, err := b.SendDocument(ctx, &tg.SendDocumentParams{
+			ChatID:   id,
+			Document: &tgm.InputFileUpload{Filename: name, Data: bytes.NewReader(data)},
+			Caption:  caption,
+		})
+		if err != nil {
+			log.Printf("telegram document %d: %v", id, err)
+			if first == nil {
+				first = fmt.Errorf("chat %d: %w", id, err)
+			}
+		}
+	}
+	return first
 }
 
 // OnJobFinish reports failures; successes are announced by the flows.
@@ -252,7 +331,7 @@ func (m *Manager) cmdServers(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 	var kb [][]tgm.InlineKeyboardButton
 	for _, s := range list {
 		kb = append(kb, []tgm.InlineKeyboardButton{{
-			Text:         fmt.Sprintf("%s %s · %s", statusIcon(s.Status), s.Name, s.IPv4),
+			Text:         fmt.Sprintf("%s %s · %s", statusIcon(s.Status), s.Name, s.PublicIP()),
 			CallbackData: fmt.Sprintf("srv:%d", s.ID),
 		}})
 	}
@@ -282,9 +361,9 @@ func (m *Manager) cmdStatus(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 
 func (m *Manager) cmdNew(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 	var accs []models.ProviderAccount
-	m.DB.Where("enabled = ? AND default_region <> '' AND default_plan <> ''", true).Find(&accs)
+	m.DB.Where("enabled = ? AND default_region <> '' AND default_plan <> '' AND type NOT IN ?", true, []string{"aws_ec2", "aws_lightsail"}).Find(&accs)
 	var locs int64
-	m.DB.Model(&models.Location{}).Where("enabled = ?", true).Count(&locs)
+	m.DB.Model(&models.Location{}).Where("enabled = ? AND provider_account_id NOT IN (?)", true, m.DB.Model(&models.ProviderAccount{}).Select("id").Where("type IN ?", []string{"aws_ec2", "aws_lightsail"})).Count(&locs)
 	if len(accs) == 0 && locs == 0 {
 		m.send(ctx, b, u.Message.Chat.ID, "نه لوکیشنی تعریف شده و نه حسابی با منطقه و پلن پیش‌فرض. از پنل تنظیم کنید.", nil)
 		return
@@ -328,6 +407,8 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 	_, _ = b.AnswerCallbackQuery(ctx, &tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
 	chat := chatOf(u)
 	action, arg, _ := strings.Cut(q.Data, ":")
+	// A third part, where present, is the IP family ("new:3:v6").
+	arg, fam, _ := strings.Cut(arg, ":")
 	id64, _ := strconv.ParseUint(arg, 10, 64)
 	id := uint(id64)
 
@@ -340,6 +421,13 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 		m.send(ctx, b, chat, done, nil)
 	}
 
+	if action == "del" || action == "rpl" {
+		var s models.Server
+		if m.DB.First(&s, id).Error == nil && s.IsAWS() {
+			m.send(ctx, b, chat, "حذف سرورهای AWS فقط از بخش حذف حساب ارائه‌دهنده ممکن است.", nil)
+			return
+		}
+	}
 	switch action {
 	case "srv":
 		m.showServer(ctx, b, chat, id)
@@ -349,6 +437,15 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 			{Text: "انصراف", CallbackData: fmt.Sprintf("srv:%d", id)},
 		}})
 	case "rotok":
+		var s models.Server
+		if m.Orch != nil && m.DB.First(&s, id).Error == nil && s.IsAWS() {
+			if _, err := m.Orch.QueueAWSPower(&s, "rotate", "telegram"); err != nil {
+				m.send(ctx, b, chat, "خطا: "+html.EscapeString(err.Error()), nil)
+				return
+			}
+			m.send(ctx, b, chat, "🔄 تعویض IP سرور AWS در صف قرار گرفت.", nil)
+			return
+		}
 		enqueue(orchestrator.KindRotate, orchestrator.RotateParams{Reason: "telegram"}, "🔄 تعویض IP در صف قرار گرفت؛ نتیجه را خبر می‌دهم.")
 	case "chk":
 		enqueue(orchestrator.KindCheck, struct{}{}, "📡 چک از ایران در صف قرار گرفت.")
@@ -381,28 +478,49 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 			{Text: "انصراف", CallbackData: fmt.Sprintf("srv:%d", id)},
 		}})
 	case "delok":
-		enqueue(orchestrator.KindDelete, struct{}{}, "🗑 حذف در صف قرار گرفت.")
-	case "new":
-		var a models.ProviderAccount
-		if m.DB.First(&a, id).Error != nil {
+		if m.Orch == nil {
+			enqueue(orchestrator.KindDelete, struct{}{}, "🗑 حذف در صف قرار گرفت.")
 			return
 		}
-		m.send(ctx, b, chat, fmt.Sprintf("ساخت سرور روی %s در %s با پلن %s؟", html.EscapeString(a.Name), a.DefaultRegion, a.DefaultPlan),
+		if _, err := m.Orch.DeleteServer(id, "telegram"); err != nil {
+			m.send(ctx, b, chat, "خطا: "+html.EscapeString(err.Error()), nil)
+			return
+		}
+		m.send(ctx, b, chat, "🗑 حذف در صف قرار گرفت.", nil)
+	case "new":
+		var a models.ProviderAccount
+		if m.DB.First(&a, id).Error != nil || providers.IsAWS(a.Type) {
+			return
+		}
+		m.send(ctx, b, chat, fmt.Sprintf("ساخت سرور روی %s در %s با پلن %s؟\nکانفیگ‌ها روی IPv4 باشند یا IPv6؟", html.EscapeString(a.Name), a.DefaultRegion, a.DefaultPlan),
 			[][]tgm.InlineKeyboardButton{{
-				{Text: "✅ بساز", CallbackData: fmt.Sprintf("newok:%d", id)},
+				{Text: "✅ بساز · IPv4", CallbackData: fmt.Sprintf("newok:%d:v4", id)},
+				{Text: "✅ بساز · IPv6", CallbackData: fmt.Sprintf("newok:%d:v6", id)},
 			}})
 	case "newauto":
-		if _, err := m.Engine.Enqueue(orchestrator.KindProvisionAuto, nil, orchestrator.AutoParams{Count: 1}, "telegram"); err != nil {
+		if fam == "" {
+			m.send(ctx, b, chat, "ساخت خودکار: کانفیگ‌ها روی IPv4 باشند یا IPv6؟", [][]tgm.InlineKeyboardButton{
+				{{Text: "IPv4", CallbackData: "newauto:1:v4"}, {Text: "IPv6", CallbackData: "newauto:1:v6"}},
+				{{Text: "طبق تنظیم هر لوکیشن", CallbackData: "newauto:1:loc"}},
+			})
+			return
+		}
+		p := orchestrator.AutoParams{Count: 1}
+		if fam == models.FamilyV4 || fam == models.FamilyV6 {
+			p.IPFamily = fam
+		}
+		if _, err := m.Engine.Enqueue(orchestrator.KindProvisionAuto, nil, p, "telegram"); err != nil {
 			m.send(ctx, b, chat, "خطا: "+html.EscapeString(err.Error()), nil)
 			return
 		}
 		m.send(ctx, b, chat, "🤖 ساخت خودکار شروع شد: لوکیشن‌ها به ترتیب امتحان می‌شوند و نتیجه را خبر می‌دهم.", nil)
 	case "newok":
-		if _, err := m.Engine.Enqueue(orchestrator.KindProvision, nil, orchestrator.ProvisionParams{AccountID: id}, "telegram"); err != nil {
+		p := orchestrator.ProvisionParams{AccountID: id, IPFamily: models.NormFamily(fam)}
+		if _, err := m.Engine.Enqueue(orchestrator.KindProvision, nil, p, "telegram"); err != nil {
 			m.send(ctx, b, chat, "خطا: "+html.EscapeString(err.Error()), nil)
 			return
 		}
-		m.send(ctx, b, chat, "🚀 ساخت سرور شروع شد؛ وقتی آماده شد خبر می‌دهم.", nil)
+		m.send(ctx, b, chat, fmt.Sprintf("🚀 ساخت سرور IP%s شروع شد؛ وقتی آماده شد خبر می‌دهم.", p.IPFamily), nil)
 	}
 }
 
@@ -426,15 +544,22 @@ func (m *Manager) showServer(ctx context.Context, b *tg.Bot, chat int64, id uint
 			traffic += " از " + humanBytes(lim)
 		}
 	}
-	text := fmt.Sprintf("<b>%s</b>\nوضعیت: %s %s\nIP: <code>%s</code>\nارائه‌دهنده: %s · %s\n3x-ui: %s · xray: %s\nهمگام‌سازی: %s\nآخرین چک: %s\nتعداد تعویض IP: %d\n📈 ترافیک: %s · 👥 آنلاین: %d",
-		html.EscapeString(s.Name), statusIcon(s.Status), statusFa(s.Status), s.IPv4, html.EscapeString(prov), s.Region,
+	text := fmt.Sprintf("<b>%s</b>\nوضعیت: %s %s\nIP: <code>%s</code>%s\nارائه‌دهنده: %s · %s\n3x-ui: %s · xray: %s\nهمگام‌سازی: %s\nآخرین چک: %s\nتعداد تعویض IP: %d\n📈 ترافیک: %s · 👥 آنلاین: %d",
+		html.EscapeString(s.Name), statusIcon(s.Status), statusFa(s.Status), s.PublicIP(), ipv4Note(&s), html.EscapeString(prov), s.Region,
 		orDash(s.PanelVersion), orDash(s.XrayVersion), orDash(s.SyncStatus), check, s.RotateCount, traffic, s.OnlineCount)
-	m.send(ctx, b, chat, text, [][]tgm.InlineKeyboardButton{
+	buttons := [][]tgm.InlineKeyboardButton{
 		{{Text: "🔄 تعویض IP", CallbackData: fmt.Sprintf("rot:%d", id)}, {Text: "📡 چک ایران", CallbackData: fmt.Sprintf("chk:%d", id)}},
 		{{Text: "🔁 همگام‌سازی", CallbackData: fmt.Sprintf("syn:%d", id)}, {Text: "🔗 لینک‌ها", CallbackData: fmt.Sprintf("lnk:%d", id)}},
 		{{Text: "📷 QR کانفیگ‌ها", CallbackData: fmt.Sprintf("qr:%d", id)}, {Text: "⬆️ بارگذاری", CallbackData: fmt.Sprintf("upl:%d", id)}},
 		{{Text: "♻️ جایگزینی سرور", CallbackData: fmt.Sprintf("rpl:%d", id)}, {Text: "🗑 حذف", CallbackData: fmt.Sprintf("del:%d", id)}},
-	})
+	}
+	if s.IsAWS() {
+		buttons = buttons[:len(buttons)-1]
+		if s.Status != models.ServerActive && s.Status != models.ServerFiltered {
+			buttons = nil
+		}
+	}
+	m.send(ctx, b, chat, text, buttons)
 }
 
 func (m *Manager) sendLinks(ctx context.Context, b *tg.Bot, chat int64, id uint) {
@@ -442,23 +567,39 @@ func (m *Manager) sendLinks(ctx context.Context, b *tg.Bot, chat int64, id uint)
 	if m.DB.First(&s, id).Error != nil {
 		return
 	}
+	if s.IsAWS() && (s.AppliedHash == "" || (s.Status != models.ServerActive && s.Status != models.ServerFiltered)) {
+		m.send(ctx, b, chat, "کانفیگ‌های این سرور AWS فعلاً در دسترس نیستند.", nil)
+		return
+	}
 	snap, err := orchestrator.LoadSnapshot(m.DB)
 	if err != nil {
 		return
 	}
-	links, _ := orchestrator.Links(snap, s.IPv4)
-	if len(links) == 0 {
+	links, _ := orchestrator.Links(snap.For(&s), orchestrator.LinkHost(&s))
+	var clean []linkgen.Link
+	if m.Orch != nil {
+		clean, _ = m.Orch.ServerCleanLinks(snap, &s)
+	}
+	if len(links) == 0 && len(clean) == 0 {
 		m.send(ctx, b, chat, "لینکی وجود ندارد", nil)
 		return
 	}
 	var sb strings.Builder
-	for _, l := range links {
-		line := "<code>" + html.EscapeString(l.URL) + "</code>\n\n"
+	write := func(line string) {
 		if sb.Len()+len(line) > 3800 {
 			m.send(ctx, b, chat, sb.String(), nil)
 			sb.Reset()
 		}
 		sb.WriteString(line)
+	}
+	for _, l := range links {
+		write("<code>" + html.EscapeString(l.URL) + "</code>\n\n")
+	}
+	if len(clean) > 0 {
+		write("🌐 <b>لینک‌های IP تمیز کلودفلر</b>\n\n")
+		for _, l := range clean {
+			write("<code>" + html.EscapeString(l.URL) + "</code>\n\n")
+		}
 	}
 	m.send(ctx, b, chat, sb.String(), nil)
 }
@@ -469,11 +610,15 @@ func (m *Manager) sendQRs(ctx context.Context, b *tg.Bot, chat int64, id uint) {
 	if m.DB.First(&s, id).Error != nil {
 		return
 	}
+	if s.IsAWS() && (s.AppliedHash == "" || (s.Status != models.ServerActive && s.Status != models.ServerFiltered)) {
+		m.send(ctx, b, chat, "کانفیگ‌های این سرور AWS فعلاً در دسترس نیستند.", nil)
+		return
+	}
 	snap, err := orchestrator.LoadSnapshot(m.DB)
 	if err != nil {
 		return
 	}
-	links, _ := orchestrator.Links(snap, s.IPv4)
+	links, _ := orchestrator.Links(snap.For(&s), orchestrator.LinkHost(&s))
 	if len(links) == 0 {
 		m.send(ctx, b, chat, "لینکی وجود ندارد", nil)
 		return
@@ -536,10 +681,11 @@ func statusFa(s string) string {
 
 func kindFa(k string) string {
 	if v, ok := map[string]string{
-		orchestrator.KindProvision: "ساخت سرور", orchestrator.KindRotate: "تعویض IP", orchestrator.KindCheck: "چک",
+		orchestrator.KindAWSPower: "عملیات AWS", orchestrator.KindProvision: "ساخت سرور", orchestrator.KindRotate: "تعویض IP", orchestrator.KindCheck: "چک",
 		orchestrator.KindInstall: "نصب", orchestrator.KindSync: "همگام‌سازی", orchestrator.KindUpload: "بارگذاری",
 		orchestrator.KindDelete: "حذف", orchestrator.KindXrayVersion: "تغییر هسته", orchestrator.KindPanelVersion: "تغییر نسخه پنل",
-		orchestrator.KindProvisionAuto: "ساخت خودکار",
+		orchestrator.KindProvisionAuto: "ساخت خودکار", orchestrator.KindPurgeProvider: "حذف حساب ارائه‌دهنده",
+		orchestrator.KindUnpublish: "حذف از پنل‌ها",
 	}[k]; ok {
 		return v
 	}
@@ -558,4 +704,12 @@ func truncate(s string, n int) string {
 		return s[:n] + "…"
 	}
 	return s
+}
+
+// ipv4Note shows an IPv6 server's IPv4 (used for SSH) under its address.
+func ipv4Note(s *models.Server) string {
+	if s.Family() != models.FamilyV6 {
+		return ""
+	}
+	return fmt.Sprintf(" (IPv6)\nIPv4: <code>%s</code>", s.IPv4)
 }

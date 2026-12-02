@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,19 +66,23 @@ type Client struct {
 // Dial connects as root. knownHostKey pins the server's key (trust on first
 // use): empty accepts any key and reports it back in Client.HostKey.
 func Dial(ctx context.Context, host string, port int, kp *Keypair, knownHostKey string) (*Client, error) {
+	return dialUser(ctx, host, port, "root", kp.Signer, knownHostKey)
+}
+
+func dialUser(ctx context.Context, host string, port int, user string, signer ssh.Signer, knownHostKey string) (*Client, error) {
 	var mu sync.Mutex
 	var seen string
 	cfg := &ssh.ClientConfig{
-		User:    "root",
-		Auth:    []ssh.AuthMethod{ssh.PublicKeys(kp.Signer)},
+		User:    user,
+		Auth:    []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		Timeout: 15 * time.Second,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			got := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 			mu.Lock()
 			seen = got
 			mu.Unlock()
-			if knownHostKey != "" && knownHostKey != got {
-				return fmt.Errorf("host key changed for %s (expected %s)", host, knownHostKey)
+			if knownHostKey != "" && knownHostKey != got && !slices.Contains(strings.Split(knownHostKey, ","), ssh.FingerprintSHA256(key)) {
+				return fmt.Errorf("host key changed for %s", host)
 			}
 			return nil
 		},
@@ -88,27 +93,98 @@ func Dial(ctx context.Context, host string, port int, kp *Keypair, knownHostKey 
 	if err != nil {
 		return nil, err
 	}
+	deadline := time.Now().Add(cfg.Timeout)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	_ = conn.SetDeadline(deadline)
 	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
-	return &Client{c: ssh.NewClient(sc, chans, reqs), HostKey: seen}, nil
+	_ = conn.SetDeadline(time.Time{})
+	c := ssh.NewClient(sc, chans, reqs)
+	go keepAlive(c, keepAliveEvery)
+	return &Client{c: c, HostKey: seen}, nil
+}
+
+// keepAliveEvery is how often a connection is probed (shortened by tests).
+var keepAliveEvery = 15 * time.Second
+
+// keepAlive probes the connection and closes it once the server stops
+// answering. A server deleted at its provider sends no reset, so without this
+// a command running on it would wait forever.
+func keepAlive(c *ssh.Client, every time.Duration) {
+	closed := make(chan struct{})
+	go func() {
+		_ = c.Wait()
+		close(closed)
+	}()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-closed:
+			return
+		case <-t.C:
+		}
+		res := make(chan error, 1)
+		go func() {
+			_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+			res <- err
+		}()
+		select {
+		case err := <-res:
+			if err != nil {
+				c.Close()
+				return
+			}
+		case <-time.After(2 * every):
+			c.Close()
+			return
+		case <-closed:
+			return
+		}
+	}
 }
 
 // DialRetry keeps trying until the server's sshd accepts our key; fresh
 // servers take a while before cloud-init has installed it.
 func DialRetry(ctx context.Context, host string, port int, kp *Keypair, knownHostKey string, timeout time.Duration) (*Client, error) {
+	return dialRetryUser(ctx, host, port, "root", kp.Signer, knownHostKey, timeout, false)
+}
+
+// DialManaged waits for cloud-init to authorize the application key on a verified AWS host.
+func DialManaged(ctx context.Context, host, user string, kp *Keypair, knownHostKey string, timeout time.Duration) (*Client, error) {
+	if knownHostKey == "" {
+		return nil, errors.New("SSH host fingerprint is required")
+	}
+	return dialRetryUser(ctx, host, 22, user, kp.Signer, knownHostKey, timeout, true)
+}
+
+func DialImported(ctx context.Context, host, user, privateKey, knownHostKey string, timeout time.Duration) (*Client, error) {
+	if knownHostKey == "" {
+		return nil, errors.New("SSH host fingerprint is required")
+	}
+	signer, err := ssh.ParsePrivateKey([]byte(privateKey))
+	if err != nil {
+		return nil, errors.New("invalid SSH private key or encrypted key")
+	}
+	return dialRetryUser(ctx, host, 22, user, signer, knownHostKey, timeout, false)
+}
+
+func dialRetryUser(ctx context.Context, host string, port int, user string, signer ssh.Signer, knownHostKey string, timeout time.Duration, retryAuth bool) (*Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var last error
 	for {
-		c, err := Dial(ctx, host, port, kp, knownHostKey)
+		c, err := dialUser(ctx, host, port, user, signer, knownHostKey)
 		if err == nil {
 			return c, nil
 		}
 		last = err
-		if strings.Contains(err.Error(), "host key changed") {
+		if strings.Contains(err.Error(), "host key changed") || (!retryAuth && strings.Contains(err.Error(), "unable to authenticate")) {
 			return nil, err
 		}
 		select {
@@ -165,6 +241,8 @@ func (c *Client) Run(ctx context.Context, cmd string, logLine func(string)) (str
 	case err = <-waitErr:
 	case <-ctx.Done():
 		_ = sess.Signal(ssh.SIGKILL)
+		// Do not depend on the server acknowledging anything.
+		_ = sess.Close()
 		err = ctx.Err()
 	}
 	pw.Close()

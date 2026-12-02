@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -79,7 +80,11 @@ func PanelURL(s *models.Server) string {
 	if bp != "" {
 		bp += "/"
 	}
-	return fmt.Sprintf("%s://%s:%d/%s", scheme, s.IPv4, s.XUIPort, bp)
+	host := s.IPv4
+	if scheme == "https" && s.Hostname != "" && !s.DNSProxied {
+		host = s.Hostname
+	}
+	return fmt.Sprintf("%s://%s/%s", scheme, net.JoinHostPort(host, strconv.Itoa(s.XUIPort)), bp)
 }
 
 // panelAccess switches an installed server's panel between public and local.
@@ -112,7 +117,7 @@ func (o *Orchestrator) waitPanel(ctx context.Context, r *jobs.Run, s *models.Ser
 	for {
 		st, err := panel.Status(ctx)
 		if err == nil {
-			if st.Xray.Version != "" {
+			if knownXray(st.Xray.Version) {
 				s.XrayVersion = st.Xray.Version
 				o.save(r, s, "xray_version")
 			}
@@ -130,9 +135,28 @@ func (o *Orchestrator) waitPanel(ctx context.Context, r *jobs.Run, s *models.Ser
 // installPanel installs (or reinstalls at another version) 3x-ui and stores
 // the credentials and API token it ends up with.
 func (o *Orchestrator) installPanel(ctx context.Context, r *jobs.Run, s *models.Server, remote Remote, version string) error {
+	return o.installPanelOpts(ctx, r, s, remote, version, false)
+}
+
+// installPanelOpts is installPanel; keepLocal leaves the panel on localhost
+// so the caller can put its certificate in place before opening it.
+func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *models.Server, remote Remote, version string, keepLocal bool) error {
 	version = firstNonEmpty(version, s.WantPanelVer, o.Settings.Get(settings.XUIVersion))
 	if s.XUIPort == 0 {
 		s.XUIPort = int(randomInt(20000, 60000))
+		if s.IsAWS() {
+			snap, err := LoadSnapshot(o.DB)
+			if err != nil {
+				return err
+			}
+			used := make(map[int]bool)
+			for _, inbound := range snap.For(s).Inbounds {
+				used[inbound.Port] = inbound.Enabled
+			}
+			for used[s.XUIPort] {
+				s.XUIPort = int(randomInt(20000, 60000))
+			}
+		}
 		s.XUIBasePath = randomSuffix(8)
 		s.XUIUsername = "ms" + randomSuffix(4)
 		s.XUIPassword = secretString(randomSuffix(12))
@@ -151,11 +175,19 @@ func (o *Orchestrator) installPanel(ctx context.Context, r *jobs.Run, s *models.
 	script := InstallScript(o.Settings.Get(settings.XUIInstallURL), version, s.XUIUsername, pass, s.XUIPort, s.XUIBasePath)
 	installCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	if _, err := remote.Run(installCtx, "bash -c "+sshx.ShellQuote(script), func(line string) {
+	logLine := func(line string) {
 		if strings.TrimSpace(line) != "" {
 			r.Logf("out", "%s", line)
 		}
-	}); err != nil {
+	}
+	if s.IsAWS() {
+		// The installer can print its generated login and API token.
+		logLine = nil
+	}
+	if _, err := remote.Run(installCtx, "bash -c "+sshx.ShellQuote(script), logLine); err != nil {
+		if s.IsAWS() {
+			return fmt.Errorf("نصب 3x-ui ناموفق بود. دسترسی sudo و اتصال سرور به منبع نصب را بررسی کنید")
+		}
 		return fmt.Errorf("3x-ui install: %w", err)
 	}
 
@@ -196,36 +228,37 @@ func (o *Orchestrator) installPanel(ctx context.Context, r *jobs.Run, s *models.
 		s.XUIScheme = "https"
 	}
 
-	if err := o.setPanelListen(ctx, r, s, remote, o.Settings.Bool(settings.XUIPublic)); err != nil {
+	public := o.Settings.Bool(settings.XUIPublic)
+	if keepLocal {
+		public = false
+	}
+	if err := o.setPanelListen(ctx, r, s, remote, public); err != nil {
 		r.Logf("warn", "%v", err)
 	}
 
 	s.PanelVersion = version
-	o.save(r, s, "xui_port", "xui_base_path", "xui_username", "xui_password", "xui_token", "xui_scheme", "panel_version")
+	columns := []string{"xui_port", "xui_base_path", "xui_username", "xui_password", "xui_token", "xui_scheme", "panel_version"}
+	if s.IsAWS() {
+		if err := o.DB.Model(s).Select(columns).Updates(s).Error; err != nil {
+			return err
+		}
+		r.PublishServer(s)
+	} else {
+		o.save(r, s, columns...)
+	}
 
+	return o.finishPanelInstall(ctx, r, s, remote)
+}
+
+func (o *Orchestrator) finishPanelInstall(ctx context.Context, r *jobs.Run, s *models.Server, remote Remote) error {
 	panel := o.PanelFor(s, remote)
 	if err := o.waitPanel(ctx, r, s, panel); err != nil {
 		return err
 	}
-	r.Info("3x-ui %s is up (xray %s)", version, s.XrayVersion)
+	r.Info("3x-ui %s is up (xray %s)", s.PanelVersion, s.XrayVersion)
 
-	// Subscriptions are not used: configs reach users through vpn-pannel.
-	changed, err := panel.DisableSubscription(ctx)
-	switch {
-	case err != nil:
-		r.Logf("warn", "could not turn off the subscription service: %v", err)
-	case changed:
-		r.Info("subscription service turned off; restarting the panel")
-		if err := panel.RestartPanel(ctx); err != nil {
-			r.Logf("warn", "restart panel: %v", err)
-		}
-		// Give the old process time to exit before polling the new one.
-		_ = sleep(ctx, o.RetryDelay/6)
-		if err := o.waitPanel(ctx, r, s, panel); err != nil {
-			return err
-		}
-	}
-
+	// The panel's own subscription is set up after the template is applied
+	// (syncPanelPro), like pdnczone/3x-ui-pro-configs does on a panel.
 	if want := firstNonEmpty(s.WantXrayVer, o.Settings.Get(settings.XrayVersion)); want != "" &&
 		strings.TrimPrefix(want, "v") != strings.TrimPrefix(s.XrayVersion, "v") {
 		r.Info("switching xray core to %s", want)

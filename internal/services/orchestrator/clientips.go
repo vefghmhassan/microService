@@ -12,15 +12,38 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"microserver/internal/database"
 	"microserver/internal/models"
+	"microserver/internal/services/settings"
 )
 
 // AccessLogPath is where every managed xray writes its access log; client
-// addresses for the GeoIP report come from it.
-const AccessLogPath = "/usr/local/x-ui/access.log"
+// addresses for the GeoIP report come from it. 3x-ui (v3+) moves any log path
+// into its log folder, /var/log/x-ui, when it builds xray's config, so a path
+// anywhere else is never written; the script still follows whatever path the
+// running xray was given.
+const AccessLogPath = "/var/log/x-ui/access.log"
 
-// ClientIPRetention is how long client addresses are kept.
+// ClientIPRetention is how long a GeoIP lookup of an address is trusted.
+// How long the addresses themselves are kept is ip.retention_days.
 const ClientIPRetention = 30 * 24 * time.Hour
+
+// ClientIPKeep is how long client addresses are kept under the setting.
+func ClientIPKeep(days int) time.Duration {
+	if days <= 0 {
+		days = 7
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// One delete removes ipPruneBatch rows and one call at most ipPruneBatches
+// of them: SQLite has one connection, so old rows go in small steps with
+// pauses and other requests get in between. A larger backlog goes over the
+// next calls.
+var (
+	ipPruneBatch   int64 = 2000
+	ipPruneBatches       = 100
+)
 
 // GeoLookup resolves a client address (geoip.DB satisfies it).
 type GeoLookup interface {
@@ -33,16 +56,21 @@ type GeoLookup interface {
 // a summary crosses SSH. It sticks to POSIX awk (Ubuntu ships mawk).
 const accessLogScript = `F=` + AccessLogPath + `
 echo "TZ $(date +%z)"
+# Read the access log path from the config the running xray was started with.
+RUN=xray-not-running
+P=$(pgrep -f 'xray-linux' 2>/dev/null | head -n1)
+if [ -n "$P" ]; then
+  D=$(readlink /proc/$P/cwd)
+  C=$(tr '\0' ' ' < /proc/$P/cmdline | sed -n 's/.* -c \([^ ]*\).*/\1/p')
+  case "$C" in /*) ;; *) C="$D/$C" ;; esac
+  A=$(grep -o '"access": *"[^"]*"' "$C" 2>/dev/null | head -n1 | tr -d ' ')
+  RUN="cwd=$D config=$C $A"
+  A=${A#*:}; A=${A#\"}; A=${A%\"}
+  case "$A" in /*) F="$A" ;; esac
+fi
 if [ -e "$F" ]; then echo "SIZE $(wc -c < "$F" | tr -d ' ')"; else
   echo "SIZE missing"
-  # Why: what the running xray was started with, and its access log setting.
-  P=$(pgrep -f 'xray-linux' | head -n1)
-  if [ -n "$P" ]; then
-    D=$(readlink /proc/$P/cwd)
-    C=$(tr '\0' ' ' < /proc/$P/cmdline | sed -n 's/.* -c \([^ ]*\).*/\1/p')
-    case "$C" in /*) ;; *) C="$D/$C" ;; esac
-    echo "RUN cwd=$D config=$C $(grep -o '"access": *"[^"]*"' "$C" 2>/dev/null | head -n1 | tr -d ' ')"
-  else echo "RUN xray-not-running"; fi
+  echo "RUN $RUN"
 fi
 [ -s "$F" ] || exit 0
 T=$(mktemp) || exit 0
@@ -56,12 +84,16 @@ awk '/ accepted / {
   }
   if (a == "") next
   sub(/^(tcp|udp):/, "", a); sub(/:[0-9]+$/, "", a); gsub(/[][]/, "", a)
-  k = a "\t" e "\t" t; n[k]++
   ts = $1 " " $2
+  # Keep five-minute buckets for the operator report. Each bucket expands
+  # into the existing GeoIP totals in the same read.
+  m = substr($2, 4, 2) + 0
+  b = $1 " " substr($2, 1, 2) ":" int(m / 5)
+  k = a "\t" e "\t" t "\t" b; n[k]++
   if (!(k in f)) f[k] = ts
   l[k] = ts
 }
-END { for (k in n) print k "\t" n[k] "\t" f[k] "\t" l[k] }' "$T"
+END { for (k in n) { split(k, p, "\t"); print p[1] "\t" p[2] "\t" p[3] "\t" n[k] "\t" f[k] "\t" l[k] } }' "$T"
 rm -f "$T"
 `
 
@@ -143,7 +175,7 @@ func zoneOf(z string) (*time.Location, error) {
 // collectIPs reads the client addresses seen since the last run and stores
 // them, with their GeoIP answer, keyed by server, day, address and user. It
 // returns a short note for the report's per-server status.
-func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Panel, s *models.Server, tagRemark map[string]string) (string, error) {
+func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Panel, s *models.Server, tagRemark map[string]string, inventory qualityInventory) (string, error) {
 	out, err := remote.Run(ctx, accessLogScript, nil)
 	if err != nil {
 		return "", fmt.Errorf("access log: %w: %.200s", err, strings.TrimSpace(out))
@@ -156,7 +188,7 @@ func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Pane
 		// The template has the access log but the running xray does not:
 		// 3x-ui did not regenerate its config. Restart xray, then the whole
 		// panel if that was not enough.
-		if !strings.Contains(sum.Run, AccessLogPath) {
+		if !strings.Contains(sum.Run, `"access":"/`) {
 			switch o.kickXray(s.ID) {
 			case 1:
 				if err := panel.RestartXray(ctx); err != nil {
@@ -170,7 +202,7 @@ func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Pane
 				return "", fmt.Errorf("access log missing (%s); x-ui restarted", sum.Run)
 			}
 		}
-		return "", fmt.Errorf("xray has not written %s (%s)", AccessLogPath, sum.Run)
+		return "", fmt.Errorf("xray has not written its access log yet (%s)", sum.Run)
 	}
 	if len(sum.Rows) == 0 && len(sum.Junk) > 0 {
 		return "", fmt.Errorf("access log not understood: %.200s", strings.Join(sum.Junk, " | "))
@@ -178,6 +210,9 @@ func (o *Orchestrator) collectIPs(ctx context.Context, remote Remote, panel Pane
 	note := fmt.Sprintf("log %s bytes, %d rows", sum.Size, len(sum.Rows))
 	if len(sum.Rows) == 0 {
 		return note, nil
+	}
+	if err := o.recordQualityAccepted(s.ID, inventory, sum.Rows); err != nil {
+		log.Printf("quality accepted server %d: %v", s.ID, err)
 	}
 	return note, StoreClientIPs(o.DB, o.Geo, s.ID, sum.Rows, tagRemark)
 }
@@ -221,9 +256,10 @@ func StoreClientIPs(db *gorm.DB, geo GeoLookup, serverID uint, rows []seenIP, ta
 	err := db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "server_id"}, {Name: "day"}, {Name: "ip"}, {Name: "email"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"conns":     gorm.Expr("client_ips.conns + excluded.conns"),
-			"last_seen": gorm.Expr("excluded.last_seen"),
-			"inbound":   gorm.Expr("excluded.inbound"),
+			"conns":      gorm.Expr("client_ips.conns + excluded.conns"),
+			"last_seen":  gorm.Expr("MAX(client_ips.last_seen, excluded.last_seen)"),
+			"first_seen": gorm.Expr("MIN(client_ips.first_seen, excluded.first_seen)"),
+			"inbound":    gorm.Expr("CASE WHEN excluded.last_seen >= client_ips.last_seen THEN excluded.inbound ELSE client_ips.inbound END"),
 		}),
 	}).CreateInBatches(recs, 200).Error
 	if err != nil {
@@ -317,9 +353,74 @@ func withAccessLog(setting map[string]any) bool {
 	return true
 }
 
-// PruneClientIPs drops addresses not seen within the retention period.
-func PruneClientIPs(db *gorm.DB) {
-	cut := time.Now().Add(-ClientIPRetention)
-	db.Where("last_seen < ?", cut).Delete(&models.ClientIP{})
-	db.Where("updated_at < ? AND ip NOT IN (?)", cut, db.Model(&models.ClientIP{}).Select("ip")).Delete(&models.IPGeo{})
+// RunIPPrune keeps client_ips within ip.retention_days until ctx ends: while
+// old rows are left (the first start after a shorter retention, with
+// millions of them) it deletes batch after batch, then it looks once an
+// hour. Reads have their own connections, so pages stay quick meanwhile.
+//
+// Once a backlog is gone (and once after start) the database file is
+// compacted when enough of it is free space, so the disk gets it back.
+func (o *Orchestrator) RunIPPrune(ctx context.Context) {
+	var total int64
+	first := true
+	for {
+		n, more := PruneClientIPs(o.DB, ClientIPKeep(o.Settings.Int(settings.ClientIPDays)))
+		total += n
+		wait := time.Hour
+		if more {
+			wait = time.Second
+		} else if total > 0 || first {
+			if total > 0 {
+				log.Printf("client ips: removed %d old rows", total)
+			}
+			total, first = 0, false
+			o.compact()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// compact gives freed space back to the disk (see database.Compact).
+func (o *Orchestrator) compact() {
+	start := time.Now()
+	res, err := database.Compact(o.DB)
+	switch {
+	case err != nil:
+		log.Printf("database compact: %v", err)
+	case res.Skipped != "":
+		log.Printf("database compact skipped: %s", res.Skipped)
+	default:
+		log.Printf("database compacted in %s: %d MB -> %d MB", time.Since(start).Round(time.Second), res.Before>>20, res.After>>20)
+	}
+}
+
+// PruneClientIPs drops addresses not seen within keep, and GeoIP lookups
+// that are old and of addresses no longer kept. It reports how many
+// addresses went and whether some are left for the next call.
+func PruneClientIPs(db *gorm.DB, keep time.Duration) (removed int64, more bool) {
+	cut := time.Now().Add(-keep)
+	batches := func(sql string, args ...any) (n int64, more bool) {
+		for i := 0; i < ipPruneBatches; i++ {
+			res := db.Exec(sql, args...)
+			if res.Error != nil {
+				return n, false
+			}
+			n += res.RowsAffected
+			if res.RowsAffected < ipPruneBatch {
+				return n, false
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return n, true
+	}
+	removed, more = batches(`DELETE FROM client_ips WHERE id IN (SELECT id FROM client_ips WHERE last_seen < ? LIMIT ?)`, cut, ipPruneBatch)
+	if !more {
+		batches(`DELETE FROM ip_geos WHERE rowid IN (SELECT g.rowid FROM ip_geos g WHERE g.updated_at < ?
+			AND NOT EXISTS (SELECT 1 FROM client_ips c WHERE c.ip = g.ip) LIMIT ?)`, time.Now().Add(-ClientIPRetention), ipPruneBatch)
+	}
+	return removed, more
 }

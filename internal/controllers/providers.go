@@ -3,12 +3,15 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 
 	"microserver/internal/models"
+	"microserver/internal/services/orchestrator"
 	"microserver/internal/services/providers"
 	"microserver/internal/services/secret"
 	"microserver/internal/services/settings"
@@ -51,6 +54,9 @@ func (a *App) view(acc *models.ProviderAccount) providerView {
 	if d, ok := descriptor(acc.Type); ok {
 		v.Capabilities = d.Capabilities
 	}
+	if acc.Type == "aws_lightsail" && acc.LightsailStaticIPRotation {
+		v.Capabilities.RotateMethod = providers.RotateLightsailStaticIP
+	}
 	a.DB.Model(&models.Server{}).Where("provider_account_id = ? AND status <> ?", acc.ID, models.ServerDeleted).Count(&v.ServerCount)
 	return v
 }
@@ -72,14 +78,15 @@ func (a *App) ListProviders(c *fiber.Ctx) error {
 }
 
 type providerInput struct {
-	Name          string            `json:"name"`
-	Type          string            `json:"type"`
-	Credentials   map[string]string `json:"credentials"`
-	DefaultRegion string            `json:"default_region"`
-	DefaultPlan   string            `json:"default_plan"`
-	DefaultImage  string            `json:"default_image"`
-	Country       string            `json:"country"`
-	Enabled       *bool             `json:"enabled"`
+	Name                      string            `json:"name"`
+	Type                      string            `json:"type"`
+	Credentials               map[string]string `json:"credentials"`
+	DefaultRegion             string            `json:"default_region"`
+	DefaultPlan               string            `json:"default_plan"`
+	DefaultImage              string            `json:"default_image"`
+	Country                   string            `json:"country"`
+	Enabled                   *bool             `json:"enabled"`
+	LightsailStaticIPRotation *bool             `json:"lightsail_static_ip_rotation"`
 }
 
 func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
@@ -102,32 +109,54 @@ func (a *App) saveProvider(c *fiber.Ctx, acc *models.ProviderAccount) error {
 	}
 	acc.DefaultRegion, acc.DefaultPlan, acc.DefaultImage = in.DefaultRegion, in.DefaultPlan, in.DefaultImage
 	acc.Country = strings.ToUpper(strings.TrimSpace(in.Country))
+
 	if in.Enabled != nil {
 		acc.Enabled = *in.Enabled
+	}
+	if in.LightsailStaticIPRotation != nil {
+		if acc.Type != "aws_lightsail" && *in.LightsailStaticIPRotation {
+			return errJSON(c, fiber.StatusBadRequest, "تعویض Static IP فقط برای Lightsail در دسترس است")
+		}
+		acc.LightsailStaticIPRotation = *in.LightsailStaticIPRotation
 	}
 
 	// Merge credentials: a masked or empty secret keeps the stored value.
 	creds := map[string]string{}
 	_ = json.Unmarshal([]byte(acc.Credentials), &creds)
 	for k, v := range in.Credentials {
-		if v == settings.Mask || (v == "" && creds[k] != "") {
+		if v == settings.Mask || (v == "" && creds[k] != "" && !(providers.IsAWS(acc.Type) && k == "session_token")) {
 			continue
 		}
 		creds[k] = strings.TrimSpace(v)
 	}
 	b, _ := json.Marshal(creds)
+	// Only new or changed credentials are checked against the API: an account
+	// whose token died must still be disabled, renamed or edited.
+	var old map[string]string
+	_ = json.Unmarshal([]byte(acc.Credentials), &old)
+	oldB, _ := json.Marshal(old)
+	changed := acc.ID == 0 || string(oldB) != string(b)
 	acc.Credentials = secret.String(b)
 
 	p, err := providers.New(acc.Type, json.RawMessage(b))
 	if err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
-	ctx, cancel := context.WithTimeout(c.UserContext(), 20*time.Second)
-	defer cancel()
-	if err := p.Validate(ctx); err != nil {
-		return errJSON(c, fiber.StatusBadRequest, "اعتبارسنجی API ناموفق بود: "+err.Error())
+	if changed {
+		ctx, cancel := context.WithTimeout(c.UserContext(), 20*time.Second)
+		defer cancel()
+		if err := p.Validate(ctx); err != nil {
+			return errJSON(c, fiber.StatusBadRequest, "اعتبارسنجی API ناموفق بود: "+err.Error())
+		}
 	}
-	if err := a.DB.Save(acc).Error; err != nil {
+	if providers.IsAWS(acc.Type) && acc.ID != 0 {
+		if err := a.Orch.UpdateAWSAccount(acc); err != nil {
+			if errors.Is(err, orchestrator.ErrAWSPurgePending) {
+				return errJSON(c, fiber.StatusConflict, err.Error())
+			}
+			return err
+		}
+	} else if err := a.DB.Save(acc).Error; err != nil {
 		return err
 	}
 	return c.JSON(a.view(acc))
@@ -150,12 +179,29 @@ func (a *App) DeleteProvider(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	var n int64
-	a.DB.Model(&models.Server{}).Where("provider_account_id = ? AND status <> ?", acc.ID, models.ServerDeleted).Count(&n)
-	if n > 0 {
-		return errJSON(c, fiber.StatusConflict, "ابتدا سرورهای این حساب را حذف کنید")
+	if providers.IsAWS(acc.Type) {
+		var in struct {
+			Confirm string `json:"confirm"`
+		}
+		if err := c.BodyParser(&in); err != nil {
+			return errJSON(c, fiber.StatusBadRequest, "AWS account confirmation is required")
+		}
+		j, err := a.Orch.QueueAWSPurge(acc, in.Confirm, source(c))
+		if err != nil {
+			return errJSON(c, fiber.StatusConflict, err.Error())
+		}
+		return c.Status(fiber.StatusAccepted).JSON([]*models.Job{j})
 	}
-	return a.DB.Delete(acc).Error
+	// Disabled at once so placement stops using it; the job then removes
+	// every server it built (provider, DNS, vpn-pannel) and the account.
+	if err := a.DB.Model(acc).Update("enabled", false).Error; err != nil {
+		return err
+	}
+	j, err := a.Engine.Enqueue(orchestrator.KindPurgeProvider, nil, orchestrator.PurgeParams{AccountID: acc.ID}, source(c))
+	if err != nil {
+		return err
+	}
+	return c.Status(fiber.StatusAccepted).JSON([]*models.Job{j})
 }
 
 func (a *App) account(c *fiber.Ctx) (*models.ProviderAccount, error) {
@@ -207,6 +253,74 @@ func (a *App) ProviderRegions(c *fiber.Ctx) error {
 		return errJSON(c, fiber.StatusBadGateway, err.Error())
 	}
 	return c.JSON(opts)
+}
+
+// billingView is what a provider card shows about cost. It is always sent with
+// 200 so one account's failure never breaks the page.
+type billingView struct {
+	Supported bool `json:"supported"`
+	*providers.Billing
+	Error     string    `json:"error,omitempty"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+const billingTTL = 10 * time.Minute
+
+var (
+	billingMu    sync.Mutex
+	billingCache = map[uint]billingView{}
+)
+
+// billingScopeHint names the permission a refused billing read needs.
+var billingScopeHint = map[string]string{
+	"digitalocean": "توکن به دسترسی billing:read نیاز دارد",
+	"linode":       "توکن به دسترسی account:read_only نیاز دارد",
+	"ovh":          "consumer key به GET /cloud/project/*/usage/* و GET /me نیاز دارد",
+	"xzone":        "کلید API به scope read نیاز دارد",
+}
+
+// ProviderBilling reports this month's spend and remaining credit, read-only.
+// Results are cached for ten minutes; ?refresh=1 reads the provider again.
+func (a *App) ProviderBilling(c *fiber.Ctx) error {
+	acc, err := a.account(c)
+	if err != nil {
+		return err
+	}
+	if c.Query("refresh") != "1" {
+		billingMu.Lock()
+		v, ok := billingCache[acc.ID]
+		billingMu.Unlock()
+		if ok && time.Since(v.FetchedAt) < billingTTL {
+			return c.JSON(v)
+		}
+	}
+	v := billingView{FetchedAt: time.Now()}
+	p, err := providers.New(acc.Type, json.RawMessage(acc.Credentials))
+	if err != nil {
+		v.Error = err.Error()
+		return c.JSON(v)
+	}
+	br, ok := p.(providers.BillingReader)
+	if !ok {
+		return c.JSON(v)
+	}
+	v.Supported = true
+	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+	defer cancel()
+	b, err := br.Billing(ctx)
+	if err != nil {
+		v.Error = err.Error()
+		var apiErr *providers.APIError
+		if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) && billingScopeHint[acc.Type] != "" {
+			v.Error = billingScopeHint[acc.Type] + " — " + v.Error
+		}
+	} else {
+		v.Billing = b
+	}
+	billingMu.Lock()
+	billingCache[acc.ID] = v
+	billingMu.Unlock()
+	return c.JSON(v)
 }
 
 func (a *App) ProviderPlans(c *fiber.Ctx) error {

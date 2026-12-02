@@ -7,6 +7,10 @@ export const serverStatus: Record<ServerStatus, { label: string; color: string }
   configuring: { label: 'پیکربندی', color: 'processing' },
   active: { label: 'فعال', color: 'success' },
   filtered: { label: 'فیلتر', color: 'error' },
+  stopping: { label: 'در حال خاموش شدن', color: 'processing' },
+  stopped: { label: 'خاموش', color: 'default' },
+  starting: { label: 'در حال روشن شدن', color: 'processing' },
+  aws_recovery: { label: 'نیاز به ادامهٔ عملیات AWS', color: 'error' },
   rotating: { label: 'تعویض IP', color: 'warning' },
   error: { label: 'خطا', color: 'error' },
   deleting: { label: 'در حال حذف', color: 'default' },
@@ -23,6 +27,9 @@ export const jobStatus: Record<Job['status'], { label: string; color: string }> 
 
 export const jobKind: Record<string, string> = {
   provision: 'ساخت سرور',
+  aws_power: 'عملیات سرور AWS',
+  lightsail_network: 'اعمال Ruleهای شبکه Lightsail',
+  aws_publish_all: 'ارسال خودکار کانفیگ‌های AWS',
   rotate: 'تعویض IP',
   check: 'چک از ایران',
   install: 'نصب و پیکربندی',
@@ -34,6 +41,10 @@ export const jobKind: Record<string, string> = {
   panel_version: 'تغییر نسخه پنل',
   check_all: 'چک همه سرورها',
   provision_auto: 'ساخت خودکار (اولویت لوکیشن)',
+  purge_provider: 'حذف حساب ارائه‌دهنده و سرورهایش',
+  unpublish: 'حذف از پنل‌ها',
+  node_sync: 'همگام‌سازی کانفیگ‌های balancer',
+  node_only: 'اعمال حالت «فقط نودها»',
 }
 
 export const syncStatus: Record<string, { label: string; color: string }> = {
@@ -59,6 +70,8 @@ export const ipStatus: Record<string, { label: string; color: string }> = {
 }
 
 export const rotateMethod: Record<string, string> = {
+  stop_start: 'خاموش و روشن کردن همان سرور',
+  lightsail_static_ip: 'تعویض Static IP روی سرور روشن',
   primary_ip_swap: 'تعویض Primary IP (خاموش/روشن)',
   reserved_ip: 'Reserved IP (بدون ریبوت)',
   recreate: 'ساخت مجدد سرور',

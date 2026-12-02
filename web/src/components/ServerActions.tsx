@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { Button, Checkbox, Dropdown, Flex, Modal, Space, Typography } from 'antd'
-import {
-  CloudUploadOutlined, DeleteOutlined, MoreOutlined, RetweetOutlined, RadarChartOutlined, ReloadOutlined, SwapOutlined, SyncOutlined, ToolOutlined,
-} from '@ant-design/icons'
-import { deleteServer, keys, serverAction, useAction } from '../api/hooks'
+import { MoreOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons'
+import { cancelScheduledDelete, deleteServer, keys, scheduleDelete, serverAction, useAction, useSettings } from '../api/hooks'
+import { minutesLabel } from '../lib/format'
 import type { Job, Server } from '../api/types'
+import { publicIP } from './ServerIP'
+import { awsPanelAvailable, isAWSServer, usesLightsailStaticIP } from '../lib/aws'
+import { canRun, menuActions } from './serverMenu'
 
 /**
  * ServerActions is the action bar for one server. "Rotate IP" is the main
@@ -13,58 +15,70 @@ import type { Job, Server } from '../api/types'
 export function ServerActions({ server, compact, onJob }: { server: Server; compact?: boolean; onJob?: (j: Job) => void }) {
   const [rotateOpen, setRotateOpen] = useState(false)
   const [keepOld, setKeepOld] = useState(false)
+  const aws = isAWSServer(server)
+  const lightsailStaticIP = usesLightsailStaticIP(server.provider_account)
+  const awsAvailable = awsPanelAvailable(server)
+  const [modal, modalContext] = Modal.useModal()
   const inv = [keys.servers, keys.server(server.id), ['jobs']]
+  const { data: settings } = useSettings()
+  const delay = minutesLabel(Math.max(1, Number(settings?.['server.delete_delay_min']) || 10))
   const run = useAction(({ action, body }: { action: string; body?: unknown }) => serverAction(server.id, action, body), {
     success: 'در صف قرار گرفت', invalidate: inv, onSuccess: (j) => onJob?.(j as Job),
   })
   const remove = useAction(() => deleteServer(server.id), { success: 'حذف در صف قرار گرفت', invalidate: inv, onSuccess: (j) => onJob?.(j as Job) })
-  const busy = ['creating', 'rotating', 'installing', 'configuring', 'deleting'].includes(server.status)
-  const installed = server.xui_port > 0
+  const schedule = useAction(() => scheduleDelete(server.id), {
+    success: `کانفیگ‌ها در حال حذف از پنل‌ها؛ سرور ${delay} بعد حذف می‌شود`, invalidate: inv, onSuccess: (j) => onJob?.(j as Job),
+  })
+  const unschedule = useAction(() => cancelScheduledDelete(server.id), { success: 'حذف زمان‌بندی‌شده لغو شد', invalidate: inv })
+  const busy = ['creating', 'rotating', 'installing', 'configuring', 'deleting', 'stopping', 'starting'].includes(server.status)
   const canKeep = server.provider_account?.capabilities?.can_keep_old_ip
 
-  const more = [
-    { key: 'check', icon: <RadarChartOutlined />, label: 'چک از ایران' },
-    { key: 'sync', icon: <SyncOutlined />, label: 'اعمال تمپلیت', disabled: !installed },
-    { key: 'upload', icon: <CloudUploadOutlined />, label: 'بارگذاری در vpn-pannel', disabled: !installed },
-    { key: 'install', icon: <ToolOutlined />, label: 'نصب مجدد 3x-ui و تمپلیت' },
-    { key: 'replace', icon: <RetweetOutlined />, label: 'جایگزینی با سرور جدید', disabled: !!server.replacing_at },
-    { type: 'divider' as const },
-    { key: 'delete', icon: <DeleteOutlined />, label: 'حذف سرور', danger: true },
-  ]
+  const more = menuActions.filter((a) => a.show(server)).flatMap((a) => [
+    ...(a.divider ? [{ type: 'divider' as const }] : []),
+    { key: a.key, icon: a.icon, label: a.label(server, delay), danger: a.danger, disabled: !canRun(a, server) },
+  ])
 
   const onMenu = (key: string) => {
-    if (key === 'delete') {
+    const a = menuActions.find((x) => x.key === key)
+    const go = () => {
+      switch (key) {
+        case 'delete': return remove.mutateAsync()
+        case 'schedule-delete': return schedule.mutateAsync()
+        case 'cancel-delete': return unschedule.mutateAsync()
+        default: return run.mutateAsync({ action: key })
+      }
+    }
+    if (a?.confirm) {
       Modal.confirm({
-        title: `سرور ${server.name} حذف شود؟`,
-        content: 'سرور در ارائه‌دهنده حذف و کانفیگ‌های آن در vpn-pannel غیرفعال می‌شوند.',
-        okText: 'حذف', okButtonProps: { danger: true }, cancelText: 'انصراف',
-        onOk: () => remove.mutateAsync(),
+        title: a.confirm.title(`سرور ${server.name}`), content: a.confirm.content(delay),
+        okText: a.confirm.okText, okButtonProps: { danger: a.danger }, cancelText: 'انصراف',
+        onOk: go,
       })
       return
     }
-    if (key === 'replace') {
-      Modal.confirm({
-        title: `سرور ${server.name} با سرور جدید جایگزین شود؟`,
-        content: 'سرور جدید (اول در همین لوکیشن، بعد طبق اولویت لوکیشن‌ها) ساخته و چک می‌شود، کانفیگ‌ها در vpn-pannel به آن منتقل می‌شوند و این سرور حذف می‌شود.',
-        okText: 'جایگزینی', cancelText: 'انصراف',
-        onOk: () => run.mutateAsync({ action: 'replace' }),
-      })
-      return
-    }
-    if (key === 'install') {
-      Modal.confirm({
-        title: '3x-ui دوباره نصب شود؟', content: 'تنظیمات پنل حفظ می‌شود و تمپلیت مشترک دوباره اعمال می‌گردد.',
-        okText: 'نصب', cancelText: 'انصراف', onOk: () => run.mutateAsync({ action: 'install' }),
-      })
-      return
-    }
-    run.mutate({ action: key })
+    go().catch(() => {})
   }
 
   return (
     <>
-      <Space.Compact>
-        <Button type="primary" icon={<SwapOutlined />} disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
+      {modalContext}
+      <Flex gap={4} wrap>
+      {aws && server.provider_account?.enabled !== false && server.status === 'stopped' && (
+        <Button type="primary" icon={<PlayCircleOutlined />} loading={run.isPending} onClick={() => run.mutate({ action: 'start' })}>روشن کردن</Button>
+      )}
+      {aws && server.provider_account?.enabled !== false && (server.status === 'aws_recovery' || (server.status === 'starting' && server.aws_setup)) && (
+        <Button loading={run.isPending} onClick={() => run.mutate({ action: 'aws-resume' })}>ادامهٔ عملیات AWS</Button>
+      )}
+      {aws && awsAvailable && (
+        <Button icon={<PauseOutlined />} onClick={() => modal.confirm({
+          title: `سرور ${server.name} خاموش شود؟`,
+          content: 'کانفیگ‌های منتشرشده تا روشن کردن دستی سرور غیرفعال می‌شوند.',
+          okText: 'خاموش کردن', cancelText: 'انصراف',
+          onOk: () => run.mutateAsync({ action: 'stop' }),
+        })}>خاموش کردن</Button>
+      )}
+      {(!aws || awsAvailable) && <Space.Compact>
+        <Button type="primary" icon={<SwapOutlined />} aria-label="تعویض IP" disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
           {compact ? null : 'تعویض IP'}
         </Button>
         {!compact && (
@@ -75,7 +89,8 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
         <Dropdown menu={{ items: more, onClick: ({ key }) => onMenu(key) }} trigger={['click']} disabled={server.status === 'deleted'}>
           <Button icon={<MoreOutlined />} aria-label="عملیات بیشتر" />
         </Dropdown>
-      </Space.Compact>
+      </Space.Compact>}
+      </Flex>
 
       <Modal
         open={rotateOpen}
@@ -91,8 +106,11 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
       >
         <Flex vertical gap={12}>
           <Typography.Text>
-            IP فعلی <Typography.Text code>{server.ipv4 || '—'}</Typography.Text> کنار گذاشته می‌شود، IP جدید از ایران چک می‌شود
-            و کانفیگ‌ها در vpn-pannel به IP جدید منتقل می‌شوند.
+            {aws
+              ? (lightsailStaticIP
+                ? 'یک Static IPv4 جدید روی همان Instance روشن وصل می‌شود. اتصال‌هایی که از IP قبلی استفاده می‌کنند باید دوباره وصل شوند.'
+                : 'همان Instance خاموش و روشن می‌شود. کانفیگ‌ها پس از تأیید IPv4 تازه دوباره در دسترس قرار می‌گیرند.')
+              : <>IP فعلی <Typography.Text code>{publicIP(server) || '—'}</Typography.Text> کنار گذاشته می‌شود، IP جدید از ایران چک می‌شود و کانفیگ‌ها در vpn-pannel به IP جدید منتقل می‌شوند.</>}
           </Typography.Text>
           {canKeep && (
             <Checkbox checked={keepOld} onChange={(e) => setKeepOld(e.target.checked)}>
