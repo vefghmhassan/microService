@@ -5,7 +5,7 @@ import {
   ApartmentOutlined, CodeOutlined, BranchesOutlined,
   ApiOutlined, AppstoreOutlined, GroupOutlined, ThunderboltOutlined, CloudOutlined, CloudServerOutlined, DashboardOutlined, EnvironmentOutlined, GlobalOutlined,
   LogoutOutlined, MenuOutlined, MoonOutlined, NodeIndexOutlined, OrderedListOutlined, RadarChartOutlined,
-  CloudSyncOutlined, SaveOutlined, SettingOutlined, SunOutlined, UnorderedListOutlined,
+  CloudSyncOutlined, NotificationOutlined, SaveOutlined, SettingOutlined, SunOutlined, UnorderedListOutlined,
 } from '@ant-design/icons'
 import { useDashboard, useUpdateBranches, useUpdateStatus } from '../api/hooks'
 import { useThemeMode } from '../lib/theme'
@@ -15,6 +15,7 @@ const { Sider, Header, Content } = Layout
 const items = [
   { key: '/', icon: <DashboardOutlined />, label: 'داشبورد' },
   { key: '/servers', icon: <CloudServerOutlined />, label: 'سرورها' },
+  { key: '/ads-servers', icon: <NotificationOutlined />, label: 'سرورهای ادز' },
   { key: '/templates', icon: <NodeIndexOutlined />, label: 'تمپلیت مشترک' },
   { key: '/configs', icon: <CodeOutlined />, label: 'ساخت کانفیگ JSON' },
   { key: '/smart-configs', icon: <BranchesOutlined />, label: 'کانفیگ هوشمند' },

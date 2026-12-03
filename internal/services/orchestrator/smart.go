@@ -64,6 +64,10 @@ var smartKinds = map[string]bool{
 
 // OnJobFinish queues a smart sync after jobs that change servers.
 func (o *Orchestrator) OnJobFinish(j *models.Job) {
+	if smartKinds[j.Kind] || j.Kind == KindAWSDetach || j.Kind == KindSyncAll ||
+		j.Kind == KindNodeJoin || j.Kind == KindNodeLeave || j.Kind == KindNodeOnly {
+		o.QueueAdsSync()
+	}
 	if j.Status != models.JobDone {
 		return
 	}
@@ -203,6 +207,10 @@ func (o *Orchestrator) smartItems(snap *Snapshot, s *models.Server, want map[uin
 // first, so proxy-1 (whose address vpn-pannel files the node under) is the
 // server least likely to move.
 func (o *Orchestrator) SmartTargets(snap *Snapshot, p *models.SmartProfile) ([]SmartTarget, error) {
+	return o.smartTargetsFor(snap, p, nil)
+}
+
+func (o *Orchestrator) smartTargetsFor(snap *Snapshot, p *models.SmartProfile, selected map[uint]bool) ([]SmartTarget, error) {
 	var servers []models.Server
 	if err := o.DB.Where("status NOT IN ? AND role <> ?", []string{models.ServerDeleted, models.ServerDeleting}, models.RoleMaster).Order("id").Find(&servers).Error; err != nil {
 		return nil, err
@@ -211,7 +219,7 @@ func (o *Orchestrator) SmartTargets(snap *Snapshot, p *models.SmartProfile) ([]S
 	// gone here, so their smart configs are deleted, not just switched off.
 	live := servers[:0]
 	for _, s := range servers {
-		if s.PanelRemovedAt == nil {
+		if s.PanelRemovedAt == nil && (selected == nil || selected[s.ID]) {
 			live = append(live, s)
 		}
 	}
@@ -369,6 +377,10 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 	var profiles []models.SmartProfile
 	o.DB.Where("enabled = ?", true).Order("id").Find(&profiles)
 	dests := o.Dests()
+	managed, err := o.managedAdsDestinations()
+	if err != nil {
+		return err
+	}
 
 	var wants []smartWant
 	for i := range profiles {
@@ -395,6 +407,9 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 					ads = []bool{false}
 				}
 				for _, a := range ads {
+					if a && managed[d.ID] {
+						continue
+					}
 					x := w
 					x.key = smartKey{Profile: p.ID, Server: t.ServerID, Dest: d.ID, Ads: a}
 					x.name = AdsBaseName(t.Name, a, len(ads) > 1)
@@ -459,6 +474,9 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 
 	r.Step("remove smart configs no longer wanted")
 	for _, row := range have {
+		if row.Ads && managed[row.DestinationID] {
+			continue
+		}
 		d, ok := destByID[row.DestinationID]
 		if ok && row.Name != "" {
 			sd := d.Destination.(SmartDestination)

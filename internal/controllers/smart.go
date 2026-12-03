@@ -35,6 +35,7 @@ func (a *App) saveSmartProfile(c *fiber.Ctx, p *models.SmartProfile) error {
 	if err := a.DB.Save(p).Error; err != nil {
 		return err
 	}
+	a.Orch.QueueAdsSync()
 	a.Orch.QueueSmartSync(true)
 	return c.JSON(p)
 }
@@ -73,6 +74,7 @@ func (a *App) DeleteSmartProfile(c *fiber.Ctx) error {
 	if err := a.DB.Delete(p).Error; err != nil {
 		return err
 	}
+	a.Orch.QueueAdsSync()
 	a.Orch.QueueSmartSync(true)
 	return c.JSON(fiber.Map{"ok": true})
 }
@@ -106,6 +108,7 @@ func (a *App) PreviewSmartProfile(c *fiber.Ctx) error {
 
 // SyncSmart queues a smart sync now.
 func (a *App) SyncSmart(c *fiber.Ctx) error {
+	a.Orch.QueueAdsSync()
 	j, err := a.Engine.Enqueue(orchestrator.KindSmartSync, nil, orchestrator.SmartSyncParams{Verify: true}, "web")
 	if err != nil {
 		return err
@@ -178,6 +181,7 @@ func (a *App) saveSmartRule(c *fiber.Ctx, r *models.SmartRule) error {
 	if err := a.DB.Save(r).Error; err != nil {
 		return err
 	}
+	a.Orch.QueueAdsSync()
 	a.Orch.QueueSmartSync(false)
 	return c.JSON(r)
 }
@@ -219,6 +223,7 @@ func (a *App) DeleteSmartRule(c *fiber.Ctx) error {
 	if err := a.DB.Delete(r).Error; err != nil {
 		return err
 	}
+	a.Orch.QueueAdsSync()
 	a.Orch.QueueSmartSync(false)
 	return c.JSON(fiber.Map{"ok": true})
 }

@@ -1041,39 +1041,15 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 		}
 		us.Inbounds = keep
 	}
-	if s.IsAWS() && len(uploadIDs(us)) == 0 {
-		return errors.New("در تمپلیت مشترک AWS، «بارگذاری» را برای اینباند فعال این سرور روشن کنید")
-	}
-	var urls []string
-	if o.locationPanelJSON(s) {
-		// The location sends the panel's own JSON configs; no fallback to
-		// links, which are what do not work there.
-		urls, err = o.panelJSONEntries(ctx, us, s)
-		if err != nil {
-			return fmt.Errorf("panel JSON configs: %w", err)
-		}
-	} else {
-		if s.IsAWS() {
-			us, err = o.awsLiveUploadSnapshot(ctx, us, s)
-			if err != nil {
-				return err
+	urls, us, err := o.buildUploadEntries(ctx, us, s)
+	if err != nil {
+		if len(urls) == 0 {
+			if only != nil && !s.IsAWS() && errors.Is(err, errNoUploadInbound) {
+				return errors.New("no inbound marked for upload passed the config test")
 			}
-			urls, err = uploadEntries(us, LinkHost(s), linkgen.PanelLinksVia)
-		} else {
-			urls, err = UploadEntries(us, LinkHost(s))
+			return err
 		}
-		if err != nil {
-			r.Logf("warn", "some links could not be built: %v", err)
-		}
-	}
-	if len(urls) == 0 {
-		if s.IsAWS() {
-			return errors.New("در 3x-ui کانفیگ فعالی برای اینباندهای انتخاب‌شدهٔ AWS پیدا نشد")
-		}
-		if only != nil {
-			return errors.New("no inbound marked for upload passed the config test")
-		}
-		return errors.New("no inbound is marked for upload")
+		r.Logf("warn", "some links could not be built: %v", err)
 	}
 	if baseName == "" {
 		baseName = o.panelBaseName(s)
@@ -1083,6 +1059,10 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 	}
 	var errs []error
 	ok := 0
+	managed, err := o.managedAdsDestinations()
+	if err != nil {
+		return err
+	}
 	if o.NodeOnly() {
 		// Nothing goes up; the server still counts as published, which is
 		// what puts its links in the balancer and smart configs.
@@ -1103,6 +1083,13 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 		}
 		for _, a := range ads {
 			name := AdsBaseName(baseName, a, len(ads) > 1)
+			if a && managed[d.ID] {
+				if publications != nil && !slices.Contains(publications[d.ID], a) {
+					publications[d.ID] = append(publications[d.ID], a)
+				}
+				ok++
+				continue
+			}
 			err := d.Upload(ctx, destination.UploadRequest{Links: urls, BaseName: name, Country: s.Country, Ads: a})
 			if err != nil {
 				r.Logf("warn", "%s: %v", d.Name, err)
@@ -1137,6 +1124,40 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 	}
 	r.PublishServer(s)
 	return nil
+}
+
+var errNoUploadInbound = errors.New("no inbound is marked for upload")
+
+// buildUploadEntries shares link and JSON generation with the ads catalog.
+func (o *Orchestrator) buildUploadEntries(ctx context.Context, us *Snapshot, s *models.Server) ([]string, *Snapshot, error) {
+	if s.IsAWS() && len(uploadIDs(us)) == 0 {
+		return nil, us, errors.New("در تمپلیت مشترک AWS، «بارگذاری» را برای اینباند فعال این سرور روشن کنید")
+	}
+	var urls []string
+	var err error
+	switch {
+	case o.locationPanelJSON(s):
+		urls, err = o.panelJSONEntries(ctx, us, s)
+		if err != nil {
+			return nil, us, fmt.Errorf("panel JSON configs: %w", err)
+		}
+	case s.IsAWS():
+		us, err = o.awsLiveUploadSnapshot(ctx, us, s)
+		if err != nil {
+			return nil, us, err
+		}
+		urls, err = uploadEntries(us, LinkHost(s), linkgen.PanelLinksVia)
+	default:
+		urls, err = UploadEntries(us, LinkHost(s))
+	}
+	if len(urls) == 0 && err == nil {
+		if s.IsAWS() {
+			err = errors.New("در 3x-ui کانفیگ فعالی برای اینباندهای انتخاب‌شدهٔ AWS پیدا نشد")
+		} else {
+			err = errNoUploadInbound
+		}
+	}
+	return urls, us, err
 }
 
 // uploadIDs are the IDs of the inbounds whose links go to vpn-pannel.

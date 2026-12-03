@@ -422,6 +422,7 @@ type nodeState struct {
 // QueueNodeSync schedules a node sync after SmartDelay when a location
 // uses node mode or a balancer config is still in vpn-pannel.
 func (o *Orchestrator) QueueNodeSync() {
+	o.QueueAdsSync()
 	if o == nil || o.Engine == nil {
 		return
 	}
@@ -637,6 +638,10 @@ func (o *Orchestrator) NodeConfigs() ([]NodeConfig, error) {
 // nodeBalancer collects a group's proxies: the working links of its
 // healthy nodes. off says why there are none.
 func (o *Orchestrator) nodeBalancer(snap *Snapshot, g nodeGroup) (items []smart.Item, off string) {
+	return o.nodeBalancerFor(snap, g, nil)
+}
+
+func (o *Orchestrator) nodeBalancerFor(snap *Snapshot, g nodeGroup, selected map[uint]bool) (items []smart.Item, off string) {
 	q := o.DB.Where("role = ? AND status = ?", models.RoleNode, models.ServerActive)
 	if len(g.Locations) > 0 {
 		q = q.Where("location_id IN ?", g.Locations)
@@ -646,7 +651,7 @@ func (o *Orchestrator) nodeBalancer(snap *Snapshot, g nodeGroup) (items []smart.
 	idle := o.idleRuleFor(g.DropIdle, g.IdleMinutes)
 	for i := range servers {
 		s := &servers[i]
-		if s.PanelRemovedAt != nil || s.UploadedAt == nil {
+		if s.PanelRemovedAt != nil || s.UploadedAt == nil || (selected != nil && !selected[s.ID]) {
 			continue
 		}
 		if s.LastCheckOK != nil && !*s.LastCheckOK {
@@ -674,6 +679,10 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 	}
 	groups := o.nodeGroups()
 	dests := o.Dests()
+	managed, err := o.managedAdsDestinations()
+	if err != nil {
+		return err
+	}
 
 	type key struct {
 		Mode, Dest uint
@@ -714,6 +723,9 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 				ads = []bool{false}
 			}
 			for _, a := range ads {
+				if a && managed[d.ID] {
+					continue
+				}
 				k := key{loc.ModeID, d.ID, a}
 				w := smartWant{
 					key:  smartKey{Server: loc.ModeID, Dest: d.ID, Ads: a},
@@ -760,6 +772,9 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 		gone = append(gone, row)
 	}
 	for _, row := range gone {
+		if row.Ads && managed[row.DestinationID] {
+			continue
+		}
 		d, ok := destByID[row.DestinationID]
 		if sd, isSmart := d.Destination.(SmartDestination); ok && isSmart && row.Name != "" {
 			n, err := sd.FindByName(ctx, row.Name)

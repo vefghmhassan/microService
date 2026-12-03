@@ -26,6 +26,7 @@ import { CleanIPs } from './pages/CleanIPs'
 import { CDNAddonPage } from './pages/CDNAddon'
 import { SmartConfigs } from './pages/SmartConfigs'
 import { Modes } from './pages/Modes'
+import { AdsServers } from './pages/AdsServers'
 import { Update } from './pages/Update'
 import { Backup } from './pages/Backup'
 
@@ -62,6 +63,7 @@ export default function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/servers" element={<Servers />} />
             <Route path="/servers/:id" element={<ServerDetail />} />
+            <Route path="/ads-servers" element={<AdsServers />} />
             <Route path="/templates" element={<Templates />} />
             <Route path="/configs" element={<ConfigBuilder />} />
             <Route path="/smart-configs" element={<SmartConfigs />} />

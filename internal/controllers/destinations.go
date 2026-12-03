@@ -54,7 +54,18 @@ func (a *App) DeleteDestination(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return a.DB.Delete(d).Error
+	var state models.AdsDestinationSync
+	if err := a.DB.First(&state, d.ID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if state.Claimed {
+		return errJSON(c, fiber.StatusConflict, "ابتدا پنل مقصد را غیرفعال کنید تا مدیریت ادز آزاد شود")
+	}
+	if err := a.DB.Delete(d).Error; err != nil {
+		return err
+	}
+	a.Orch.QueueAdsSync()
+	return c.SendStatus(fiber.StatusOK)
 }
 
 // TestDestination logs in to one vpn-pannel with its stored credentials.
@@ -102,6 +113,15 @@ func (a *App) saveDestination(c *fiber.Ctx, d *models.Destination) error {
 		if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
 			return errJSON(c, fiber.StatusBadRequest, "آدرس باید با http:// یا https:// شروع شود")
 		}
+		if d.ID != 0 && d.URL != s {
+			var state models.AdsDestinationSync
+			if err := a.DB.First(&state, d.ID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if state.Claimed {
+				return errJSON(c, fiber.StatusConflict, "ابتدا پنل مقصد را غیرفعال کنید تا مدیریت ادز آزاد شود")
+			}
+		}
 		d.URL = s
 	}
 	if in.Email != "" || d.ID == 0 {
@@ -127,6 +147,7 @@ func (a *App) saveDestination(c *fiber.Ctx, d *models.Destination) error {
 	if err := a.DB.Save(d).Error; err != nil {
 		return err
 	}
+	a.Orch.QueueAdsSync()
 	return c.JSON(destinationView{Destination: *d, HasPassword: d.Password != ""})
 }
 
@@ -163,6 +184,10 @@ func (a *App) uploadToDestinations(ctx context.Context, ids []uint, req destinat
 	if len(rows) == 0 {
 		return nil, errors.New("هیچ پنل مقصدی تنظیم یا انتخاب نشده است")
 	}
+	managed, err := orchestrator.ManagedAdsDestinations(a.DB)
+	if err != nil {
+		return nil, err
+	}
 	var out []fiber.Map
 	ok := 0
 	for _, d := range rows {
@@ -172,7 +197,15 @@ func (a *App) uploadToDestinations(ctx context.Context, ids []uint, req destinat
 		}
 		v := destination.NewVPNPanel(d.URL, d.Email, string(d.Password))
 		var errs []string
+		sets := 0
 		for _, a := range ads {
+			if a && managed[d.ID] {
+				if len(ads) == 1 {
+					errs = append(errs, "ادز این پنل از منوی سرورهای ادز منتشر می‌شود")
+				}
+				continue
+			}
+			sets++
 			r := req
 			r.Ads = a
 			r.BaseName = orchestrator.AdsBaseName(req.BaseName, a, len(ads) > 1)
@@ -180,7 +213,7 @@ func (a *App) uploadToDestinations(ctx context.Context, ids []uint, req destinat
 				errs = append(errs, err.Error())
 			}
 		}
-		item := fiber.Map{"id": d.ID, "name": d.Name, "ok": len(errs) == 0, "sets": len(ads)}
+		item := fiber.Map{"id": d.ID, "name": d.Name, "ok": len(errs) == 0, "sets": sets}
 		if len(errs) > 0 {
 			item["error"] = strings.Join(errs, "; ")
 		} else {

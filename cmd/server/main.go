@@ -242,10 +242,15 @@ func scheduleBackups(ctx context.Context, db *gorm.DB, st *settings.Store, tg *b
 func scheduleDeletes(ctx context.Context, o *orchestrator.Orchestrator) {
 	t := time.NewTicker(20 * time.Second)
 	defer t.Stop()
+	adsRetry := time.NewTicker(2 * time.Minute)
+	defer adsRetry.Stop()
+	o.QueueAdsSync()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-adsRetry.C:
+			o.QueueAdsSync()
 		case <-t.C:
 			o.RunDueDeletes()
 			o.RunPanelCleanups(ctx)

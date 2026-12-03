@@ -87,6 +87,8 @@ type Orchestrator struct {
 	Key      *sshx.Keypair
 	Engine   *jobs.Engine
 
+	adsRun                sync.Mutex
+	adsQueue              sync.Mutex
 	awsQueueMu            sync.Mutex
 	awsServerLocks        sync.Map
 	lightsailAccountLocks sync.Map
@@ -227,6 +229,7 @@ func (o *Orchestrator) defaultDests() []NamedDest {
 
 // Register wires every job kind into the engine.
 func (o *Orchestrator) Register() {
+	o.Engine.Register(KindAdsSync, o.syncAds)
 	o.Engine.Register(KindProvision, o.provision)
 	o.Engine.Register(KindRotate, o.rotate)
 	o.Engine.Register(KindAWSPower, o.awsPower)

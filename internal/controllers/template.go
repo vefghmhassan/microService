@@ -151,6 +151,7 @@ func jsonKey(m map[string]any, k string) string {
 }
 
 func (a *App) afterTemplateChange(c *fiber.Ctx, sync bool, scope ...string) error {
+	a.Orch.QueueAdsSync()
 	if !sync {
 		return a.templateChangeResponse(c, "", nil)
 	}

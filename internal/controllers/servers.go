@@ -194,6 +194,7 @@ func (a *App) UpdateServer(c *fiber.Ctx) error {
 		return err
 	}
 	// Smart config names and countries come from the server's.
+	a.Orch.QueueAdsSync()
 	a.Orch.QueueSmartSync(false)
 	return c.JSON(s)
 }

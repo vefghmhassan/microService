@@ -834,7 +834,7 @@ func All() []any {
 		&CheckRun{}, &CheckProbe{}, &XrayTemplate{}, &InboundTemplate{},
 		&Job{}, &JobLog{}, &Setting{}, &ClientIP{}, &IPGeo{}, &Destination{},
 		&CloudflareAccount{}, &Certificate{}, &CleanIP{}, &CleanIPSource{}, &CDNAddon{},
-		&SmartProfile{}, &SmartRule{}, &SmartUpload{}, &PanelCleanup{}, &NodeUpload{}, &BalancerMode{},
+		&AdsServerPolicy{}, &AdsDestinationSync{}, &SmartProfile{}, &SmartRule{}, &SmartUpload{}, &PanelCleanup{}, &NodeUpload{}, &BalancerMode{},
 		&LocationGroup{},
 		&ConnectionMonitor{}, &ConnectionCredential{}, &ConnectionRoute{}, &ConnectionSample{}, &ConnectionProbe{}, &ConnectionTest{},
 	}
