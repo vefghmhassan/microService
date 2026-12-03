@@ -149,11 +149,16 @@ func (v *VPNPanel) UpsertJSON(ctx context.Context, n SmartNode) (uint, error) {
 	return id, nil
 }
 
+var errNodeActivationUnavailable = errors.New("vpn-pannel does not support per-config activation")
+
 // SetNodeActive enables or disables one node.
 func (v *VPNPanel) SetNodeActive(ctx context.Context, id uint, active bool) error {
 	resp, body, err := v.form(ctx, fmt.Sprintf("/admin/v2ray/%d/active", id), url.Values{"active": {strconv.FormatBool(active)}})
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return fmt.Errorf("%w: HTTP %d", errNodeActivationUnavailable, resp.StatusCode)
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("vpn-pannel active: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

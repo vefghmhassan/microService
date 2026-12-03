@@ -208,7 +208,10 @@ func (o *Orchestrator) syncAds(ctx context.Context, r *jobs.Run) error {
 func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.Destination, policy models.AdsServerPolicy, state *models.AdsDestinationSync, preview bool) (destination.ManagedAdsResult, error) {
 	client := destination.NewVPNPanel(d.URL, d.Email, string(d.Password))
 	remote, err := client.ManagedAdsStatus(ctx)
-	if err != nil {
+	legacy := errors.Is(err, destination.ErrManagedAdsUnavailable)
+	if legacy {
+		remote.Enabled = state.Claimed
+	} else if err != nil {
 		return destination.ManagedAdsResult{}, err
 	}
 	enabled := policy.Enabled && d.Enabled && d.SupportsAds()
@@ -230,6 +233,9 @@ func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.
 		}
 	}
 	if preview {
+		if legacy {
+			return client.ReconcileLegacyAds(ctx, request, true)
+		}
 		return client.PreviewManagedAds(ctx, request)
 	}
 	current, err := LoadAdsPolicy(o.DB)
@@ -251,7 +257,7 @@ func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.
 		return remote, err
 	}
 	hash := hashOf(string(payload))
-	if enabled && remote.Enabled && state.PanelRevision == remote.Revision && state.PayloadHash == hash {
+	if !legacy && enabled && remote.Enabled && state.PanelRevision == remote.Revision && state.PayloadHash == hash {
 		remote.Configs = state.Configs
 		return remote, nil
 	}
@@ -263,7 +269,12 @@ func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.
 			return remote, err
 		}
 	}
-	result, err := client.ApplyManagedAds(ctx, request)
+	var result destination.ManagedAdsResult
+	if legacy {
+		result, err = client.ReconcileLegacyAds(ctx, request, false)
+	} else {
+		result, err = client.ApplyManagedAds(ctx, request)
+	}
 	if err == nil {
 		state.PayloadHash = hash
 	}

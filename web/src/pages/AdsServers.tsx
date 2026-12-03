@@ -131,10 +131,10 @@ export function AdsServers() {
         {review?.selection.enabled ? (
           <Flex vertical gap={12}>
             <Typography.Text>
-              ادزهای خارج از فهرست از پنل مقصد حذف می‌شوند، از جمله ادزهای دستی. نسخه‌های هوشمند و بالانسر فقط از سرورهای منتخب ساخته می‌شوند.
+              ادزهای خارج از فهرست، از جمله ادزهای دستی، در پنل مقصد حذف یا غیرفعال می‌شوند. نسخه‌های هوشمند و بالانسر فقط از سرورهای منتخب ساخته می‌شوند.
             </Typography.Text>
             {review.panels.map((p) => p.error ? <Alert key={p.id} type="warning" showIcon title={p.name} description={p.error} /> :
-              <Typography.Text key={p.id}>{p.name} · {p.configs} کانفیگ پس از اعمال · {p.remove} مورد برای حذف</Typography.Text>)}
+              <Typography.Text key={p.id}>{p.name} · {p.configs} کانفیگ پس از اعمال · {p.remove} مورد خارج از فهرست</Typography.Text>)}
           </Flex>
         ) : <Typography.Text>انتشار خودکار ادز طبق تنظیم هر پنل مقصد از سر گرفته می‌شود.</Typography.Text>}
       </Modal>

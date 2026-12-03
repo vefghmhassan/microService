@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 )
+
+// ErrManagedAdsUnavailable means the panel needs the existing admin routes.
+var ErrManagedAdsUnavailable = errors.New("vpn-pannel does not have the managed ads API")
 
 type ManagedAdsConfig struct {
 	Key     string `json:"key"`
@@ -59,6 +63,10 @@ func (v *VPNPanel) managedAds(ctx context.Context, method, suffix string, in *Ma
 	})
 	if err != nil {
 		return out, err
+	}
+	if method == http.MethodGet && (resp.StatusCode == http.StatusNotFound ||
+		resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+		return out, ErrManagedAdsUnavailable
 	}
 	if resp.StatusCode != http.StatusOK {
 		return out, fmt.Errorf("vpn-pannel managed ads: HTTP %d: %s", resp.StatusCode, body)
