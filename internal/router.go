@@ -21,6 +21,7 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	api.Post("/auth/login", a.Login)
 	api.Post("/auth/logout", a.Logout)
 	api.Get("/healthz", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
+	api.Post("/backup/status", a.BackupRestoreStatus)
 	api.Get("/version", func(c *fiber.Ctx) error { return c.JSON(version.Get()) })
 
 	api.Post("/connection-probes/work", a.PollConnectionProbe)
@@ -205,6 +206,8 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/settings/test/telegram", a.TestTelegramHandler)
 	p.Post("/destination/upload", a.UploadConfigs)
 	p.Post("/backup/export", a.ExportBackup)
+	p.Get("/backup/credentials", a.BackupCredentialGroups)
+	p.Post("/backup/credentials", a.ExportBackupCredentials)
 	p.Post("/backup/inspect", a.InspectBackup)
 	p.Post("/backup/import", a.ImportBackup)
 	p.Post("/backup/telegram", a.SendBackupTelegram)

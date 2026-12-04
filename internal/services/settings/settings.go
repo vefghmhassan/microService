@@ -176,7 +176,7 @@ var Defaults = map[string]string{
 	SubToken:       "",
 	BackupTelegram: "false",
 	BackupInterval: "24",
-	BackupHistory:  "false",
+	BackupHistory:  "true",
 	// Empty: the file is sent unencrypted.
 	BackupPassword: "",
 	// RFC 3339 time of the last scheduled backup (written by the panel).

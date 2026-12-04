@@ -29,7 +29,7 @@ const dbFile = "microserver.db"
 
 // keyFiles are restored with the database: rows encrypted with an old master
 // key are unreadable without it.
-var keyFiles = []string{"master.key", "jwt.secret"}
+var keyFiles = []string{"master.key", "jwt.secret", "id_ed25519"}
 
 func (u *Updater) backupDir() string { return filepath.Join(u.cfg.DataDir, "backups") }
 

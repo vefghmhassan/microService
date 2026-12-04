@@ -14,18 +14,21 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"reflect"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/scrypt"
+	"golang.org/x/crypto/ssh"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"microserver/internal/models"
 	"microserver/internal/services/secret"
@@ -44,21 +47,19 @@ const sshKeyFile = "id_ed25519"
 // PendingFile is a validated backup waiting to be applied on the next boot.
 const PendingFile = "restore.pending"
 
-// ConfigModels are always exported; HistoryModels only on request. Together
-// they must cover models.All() (enforced by a test).
+// ConfigModels includes every migrated model unless it is optional history.
 func ConfigModels() []any {
-	return []any{
-		&models.AdminUser{}, &models.ProviderAccount{}, &models.Location{}, &models.Server{},
-		&models.IPAddress{}, &models.InboundStat{}, &models.XrayTemplate{}, &models.InboundTemplate{},
-		&models.Setting{}, &models.Destination{}, &models.CloudflareAccount{}, &models.Certificate{},
-		&models.CleanIP{}, &models.CleanIPSource{}, &models.CDNAddon{},
-		&models.AdsServerPolicy{}, &models.AdsDestinationSync{}, &models.SmartProfile{}, &models.SmartRule{}, &models.SmartUpload{}, &models.NodeUpload{}, &models.BalancerMode{},
-		&models.LocationGroup{},
-		// Panel deletions still owed survive a restore, so a deleted
-		// server's configs do not come back to stay.
-		&models.PanelCleanup{},
-		&models.ConnectionMonitor{}, &models.ConnectionCredential{}, &models.ConnectionProbe{},
+	history := map[reflect.Type]bool{}
+	for _, m := range HistoryModels() {
+		history[reflect.TypeOf(m)] = true
 	}
+	var config []any
+	for _, m := range models.All() {
+		if !history[reflect.TypeOf(m)] {
+			config = append(config, m)
+		}
+	}
+	return config
 }
 
 func HistoryModels() []any {
@@ -78,6 +79,7 @@ type File struct {
 	History    bool             `json:"history"`
 	SSHKey     string           `json:"ssh_key,omitempty"`
 	Tables     map[string]Table `json:"tables"`
+	RestoreID  string           `json:"restore_id,omitempty"`
 }
 
 // Table holds rows as arrays aligned with Columns.
@@ -88,14 +90,15 @@ type Table struct {
 
 // Summary describes a backup for the UI.
 type Summary struct {
-	Format     int            `json:"format"`
-	AppVersion string         `json:"app_version"`
-	Commit     string         `json:"commit"`
-	Created    time.Time      `json:"created"`
-	History    bool           `json:"history"`
-	SSHKey     bool           `json:"ssh_key"`
-	Encrypted  bool           `json:"encrypted"`
-	Counts     map[string]int `json:"counts"`
+	Format     int               `json:"format"`
+	AppVersion string            `json:"app_version"`
+	Commit     string            `json:"commit"`
+	Created    time.Time         `json:"created"`
+	History    bool              `json:"history"`
+	SSHKey     bool              `json:"ssh_key"`
+	Encrypted  bool              `json:"encrypted"`
+	Counts     map[string]int    `json:"counts"`
+	Providers  []ProviderSummary `json:"providers"`
 }
 
 func (f *File) Summary(encrypted bool) Summary {
@@ -104,6 +107,7 @@ func (f *File) Summary(encrypted bool) Summary {
 	for name, t := range f.Tables {
 		s.Counts[name] = len(t.Rows)
 	}
+	s.Providers = f.providerSummary()
 	return s
 }
 
@@ -276,6 +280,9 @@ func IsEncrypted(raw []byte) bool { return bytes.HasPrefix(raw, encMagic) }
 
 // Decode parses a backup file, decrypting it with password when needed.
 func Decode(raw []byte, password string) (*File, error) {
+	if bytes.HasPrefix(raw, []byte("PK\x03\x04")) {
+		return nil, errors.New("برای بازیابی پنل، فایل بکاپ .msbk را بارگذاری کنید")
+	}
 	if IsEncrypted(raw) {
 		if password == "" {
 			return nil, ErrPassword
@@ -315,13 +322,52 @@ func Decode(raw []byte, password string) (*File, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("فایل بکاپ معتبر نیست: %w", err)
 	}
-	if f.Format == 0 || f.Tables == nil {
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, errors.New("فایل بکاپ ناقص است یا دادهٔ اضافی دارد")
+	}
+	if f.Format < 1 || f.Tables == nil {
 		return nil, errors.New("این فایل بکاپ پنل نیست")
 	}
 	if f.Format > FormatVersion {
 		return nil, fmt.Errorf("این بکاپ با نسخه جدیدتر پنل ساخته شده (فرمت %d)؛ اول پنل را به‌روز کنید", f.Format)
 	}
+	if err := f.validate(); err != nil {
+		return nil, err
+	}
 	return &f, nil
+}
+
+func (f *File) validate() error {
+	// Older backups may lack tables or columns introduced by later versions.
+	for _, name := range []string{"admin_users", "provider_accounts", "servers", "settings"} {
+		if t, ok := f.Tables[name]; !ok || len(t.Columns) == 0 {
+			return fmt.Errorf("جدول %s در بکاپ وجود ندارد", name)
+		}
+	}
+	admins := f.Tables["admin_users"]
+	if len(admins.Rows) == 0 {
+		return errors.New("حساب ادمین در بکاپ وجود ندارد")
+	}
+	if f.SSHKey != "" {
+		if _, err := ssh.ParsePrivateKey([]byte(f.SSHKey)); err != nil {
+			return errors.New("کلید SSH پنل در بکاپ نامعتبر است")
+		}
+	}
+	for name, t := range f.Tables {
+		seen := map[string]bool{}
+		for _, col := range t.Columns {
+			if col == "" || seen[col] {
+				return fmt.Errorf("ستون نامعتبر یا تکراری در جدول %s", name)
+			}
+			seen[col] = true
+		}
+		for _, row := range t.Rows {
+			if len(row) != len(t.Columns) || len(row) == 0 {
+				return fmt.Errorf("تعداد ستون‌های یکی از ردیف‌های جدول %s نامعتبر است", name)
+			}
+		}
+	}
+	return nil
 }
 
 // ---- restore ----
@@ -352,7 +398,7 @@ func tableColumns(tx *gorm.DB, name string) (map[string]column, error) {
 // writes the SSH key to dataDir. The schema must already be migrated. It must
 // run while nothing else uses the database (at boot).
 func Apply(db *gorm.DB, dataDir string, f *File) error {
-	all := append(ConfigModels(), HistoryModels()...)
+	all := models.All()
 	names := make([]string, 0, len(all))
 	for _, m := range all {
 		n, err := tableName(db, m)
@@ -361,48 +407,53 @@ func Apply(db *gorm.DB, dataDir string, f *File) error {
 		}
 		names = append(names, n)
 	}
-	// Rows reference each other (servers → providers, …); the order of the
-	// inserts must not matter. The pragma is a no-op inside a transaction, so
-	// it is switched around it. The pool has a single connection.
-	if err := db.Exec("PRAGMA foreign_keys = OFF").Error; err != nil {
-		return err
-	}
-	defer db.Exec("PRAGMA foreign_keys = ON")
-
-	err := db.Transaction(func(tx *gorm.DB) error {
-		for _, n := range names {
-			if err := tx.Exec("DELETE FROM " + quote(n)).Error; err != nil {
-				return fmt.Errorf("clear %s: %w", n, err)
-			}
-		}
-		known := map[string]bool{}
-		for _, n := range names {
-			known[n] = true
-		}
-		tables := make([]string, 0, len(f.Tables))
-		for n := range f.Tables {
-			tables = append(tables, n)
-		}
-		sort.Strings(tables)
-		for _, n := range tables {
-			if !known[n] {
-				continue // a table this version no longer has
-			}
-			if err := loadTable(tx, n, f.Tables[n]); err != nil {
-				return fmt.Errorf("%s: %w", n, err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
+	keyPath := filepath.Join(dataDir, sshKeyFile)
+	var oldKey []byte
+	var keyReadErr error
 	if f.SSHKey != "" && dataDir != "" {
-		if err := writeAtomic(filepath.Join(dataDir, sshKeyFile), []byte(f.SSHKey)); err != nil {
-			return fmt.Errorf("ssh key: %w", err)
+		oldKey, keyReadErr = os.ReadFile(keyPath)
+		if keyReadErr != nil && !errors.Is(keyReadErr, os.ErrNotExist) {
+			return fmt.Errorf("read previous SSH key: %w", keyReadErr)
 		}
 	}
-	return nil
+	keyReplaced := false
+	// Pin the connection because SQLite's foreign_keys pragma is per connection.
+	// Disable SQL logging during restore so row values cannot reach the logs.
+	err := db.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).Connection(func(conn *gorm.DB) error {
+		pool, ctx := conn.Statement.ConnPool, conn.Statement.Context
+		if _, err := pool.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+			return err
+		}
+		defer pool.ExecContext(ctx, "PRAGMA foreign_keys = ON")
+		return conn.Transaction(func(tx *gorm.DB) error {
+			for _, n := range names {
+				if err := tx.Exec("DELETE FROM " + quote(n)).Error; err != nil {
+					return fmt.Errorf("clear %s: %w", n, err)
+				}
+			}
+			for _, n := range names {
+				if t, ok := f.Tables[n]; ok {
+					if err := loadTable(tx, n, t); err != nil {
+						return fmt.Errorf("%s: %w", n, err)
+					}
+				}
+			}
+			if f.SSHKey != "" && dataDir != "" {
+				if err := writeAtomic(keyPath, []byte(f.SSHKey)); err != nil {
+					return fmt.Errorf("restore SSH key: %w", err)
+				}
+				keyReplaced = true
+			}
+			return nil
+		})
+	})
+	if err != nil && keyReplaced {
+		if errors.Is(keyReadErr, os.ErrNotExist) {
+			return errors.Join(err, os.Remove(keyPath))
+		}
+		return errors.Join(err, writeAtomic(keyPath, oldKey))
+	}
+	return err
 }
 
 func loadTable(tx *gorm.DB, name string, t Table) error {
@@ -469,8 +520,16 @@ func importCell(v any, typ string) (any, error) {
 			return n, nil
 		}
 		return x.Float64()
-	case bool:
+	case bool, int64, float64:
 		return x, nil
+	case map[string]string:
+		if s, ok := x[secretTag]; ok {
+			return secret.Encrypt(s)
+		}
+		if s, ok := x[bytesTag]; ok {
+			return base64.StdEncoding.DecodeString(s)
+		}
+		return nil, errors.New("unknown cell object")
 	case map[string]any:
 		if s, ok := x[secretTag].(string); ok {
 			return secret.Encrypt(s)
@@ -492,22 +551,73 @@ func importCell(v any, typ string) (any, error) {
 }
 
 func writeAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmp, err := writeTemp(path, data)
+	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
 	return os.Rename(tmp, path)
+}
+
+func writeTemp(path string, data []byte) (string, error) {
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := file.Write(data)
+	err = errors.Join(writeErr, file.Sync(), file.Close())
+	if err != nil {
+		os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
 }
 
 // ---- staging (import is applied on the next boot) ----
 
-// Stage writes f as the pending restore in dataDir.
-func Stage(dataDir string, f *File) error {
-	raw, err := Encode(f, "")
-	if err != nil {
-		return err
+const restoreResultFile = "restore.result"
+
+var ErrRestorePending = errors.New("یک بازیابی دیگر در انتظار اجراست")
+
+// Stage writes f as the pending restore in dataDir and returns its status ID.
+func Stage(dataDir string, f *File) (string, error) {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
 	}
-	return writeAtomic(filepath.Join(dataDir, PendingFile), raw)
+	staged := *f
+	staged.RestoreID = hex.EncodeToString(token[:])
+	raw, err := Encode(&staged, "")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dataDir, PendingFile)
+	tmp, err := writeTemp(path, raw)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp)
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", ErrRestorePending
+		}
+		return "", err
+	}
+	return staged.RestoreID, nil
+}
+
+// RestoreStatus reports the most recently completed restore to the browser
+// that submitted it, even when the restored backup changes the admin account.
+func RestoreStatus(dataDir, id string) string {
+	if len(id) != 32 {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, restoreResultFile))
+	storedID, status, ok := strings.Cut(string(raw), "\n")
+	if err != nil || !ok || storedID != id {
+		return ""
+	}
+	return status
 }
 
 // ApplyPending applies a staged restore, if any. On failure the file is kept
@@ -523,25 +633,31 @@ func ApplyPending(db *gorm.DB, dataDir string) (bool, error) {
 		return false, err
 	}
 	fail := func(err error) (bool, error) {
-		_ = os.Rename(path, filepath.Join(dataDir, "restore.failed"))
-		return false, err
+		return false, errors.Join(err, os.Rename(path, filepath.Join(dataDir, "restore.failed")))
 	}
 	f, err := Decode(raw, "")
 	if err != nil {
 		return fail(err)
 	}
-	if err := Apply(db, dataDir, f); err != nil {
-		return fail(err)
+	applyErr := Apply(db, dataDir, f)
+	var statusErr error
+	if f.RestoreID != "" {
+		status := "applied"
+		if applyErr != nil {
+			status = "failed"
+		}
+		statusErr = writeAtomic(filepath.Join(dataDir, restoreResultFile), []byte(f.RestoreID+"\n"+status))
 	}
-	return true, os.Remove(path)
+	if applyErr != nil {
+		return fail(errors.Join(applyErr, statusErr))
+	}
+	return true, errors.Join(statusErr, os.Remove(path))
 }
 
 // SaveLocal writes an unencrypted backup of the current state to
 // dataDir/backups-panel and returns its path. It is taken before an import.
 func SaveLocal(db *gorm.DB, dataDir, prefix string) (string, error) {
-	// Without history: this is the copy an import can be undone with, and
-	// job logs and checks only made it slow.
-	f, err := Export(db, dataDir, false)
+	f, err := Export(db, dataDir, true)
 	if err != nil {
 		return "", err
 	}
@@ -553,7 +669,7 @@ func SaveLocal(db *gorm.DB, dataDir, prefix string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, prefix+"-"+time.Now().UTC().Format("20060102-150405")+Ext)
+	path := filepath.Join(dir, prefix+"-"+time.Now().UTC().Format("20060102-150405.000000000")+Ext)
 	return path, writeAtomic(path, raw)
 }
 

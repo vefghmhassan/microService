@@ -20,26 +20,53 @@ const maxBackupUpload = 60 << 20
 func (a *App) ExportBackup(c *fiber.Ctx) error {
 	var req struct {
 		Password string `json:"password"`
-		History  bool   `json:"history"`
+		History  *bool  `json:"history"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, "invalid body")
 	}
-	raw, err := a.buildBackup(req.History, req.Password)
+	f, err := backup.Export(a.DB, a.Cfg.DataDir, req.History == nil || *req.History)
 	if err != nil {
 		return errJSON(c, fiber.StatusInternalServerError, err.Error())
 	}
-	c.Set(fiber.HeaderContentType, "application/octet-stream")
-	c.Set(fiber.HeaderContentDisposition, fmt.Sprintf(`attachment; filename="%s"`, backup.FileName()))
-	return c.Send(raw)
+	raw, err := backup.Encode(f, req.Password)
+	if err != nil {
+		return errJSON(c, fiber.StatusInternalServerError, err.Error())
+	}
+	return sendBackupFile(c, backup.FileName(), "application/octet-stream", raw)
 }
 
-func (a *App) buildBackup(history bool, password string) ([]byte, error) {
-	f, err := backup.Export(a.DB, a.Cfg.DataDir, history)
+func (a *App) BackupCredentialGroups(c *fiber.Ctx) error {
+	groups, err := backup.CredentialGroups(a.DB)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return backup.Encode(f, password)
+	return c.JSON(groups)
+}
+
+func (a *App) ExportBackupCredentials(c *fiber.Ctx) error {
+	var req struct {
+		Types    []string `json:"types"`
+		Password string   `json:"password"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, "invalid body")
+	}
+	raw, err := backup.ExportCredentials(a.DB, req.Types, req.Password)
+	if errors.Is(err, backup.ErrNoCredentialGroups) {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	if err != nil {
+		return errJSON(c, fiber.StatusInternalServerError, "ساخت فایل ZIP ناموفق بود")
+	}
+	return sendBackupFile(c, backup.CredentialsFileName(), "application/zip", raw)
+}
+
+func sendBackupFile(c *fiber.Ctx, name, contentType string, raw []byte) error {
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	c.Set(fiber.HeaderContentType, contentType)
+	c.Set(fiber.HeaderContentDisposition, fmt.Sprintf(`attachment; filename="%s"`, name))
+	return c.Send(raw)
 }
 
 // readBackupUpload decodes the multipart "file" with the "password" field.
@@ -59,6 +86,9 @@ func readBackupUpload(c *fiber.Ctx) (*backup.File, bool, error) {
 	raw, err := io.ReadAll(io.LimitReader(fd, maxBackupUpload+1))
 	if err != nil {
 		return nil, false, err
+	}
+	if len(raw) > maxBackupUpload {
+		return nil, false, errors.New("فایل بکاپ بیش از حد بزرگ است")
 	}
 	f, err := backup.Decode(raw, c.FormValue("password"))
 	return f, backup.IsEncrypted(raw), err
@@ -87,7 +117,11 @@ func (a *App) ImportBackup(c *fiber.Ctx) error {
 	if err != nil {
 		return errJSON(c, fiber.StatusInternalServerError, "بکاپ از وضعیت فعلی ناموفق بود: "+err.Error())
 	}
-	if err := backup.Stage(a.Cfg.DataDir, f); err != nil {
+	id, err := backup.Stage(a.Cfg.DataDir, f)
+	if errors.Is(err, backup.ErrRestorePending) {
+		return errJSON(c, fiber.StatusConflict, err.Error())
+	}
+	if err != nil {
 		return errJSON(c, fiber.StatusInternalServerError, err.Error())
 	}
 	log.Printf("backup: import staged by %s (safety copy %s); restarting", source(c), safety)
@@ -96,7 +130,20 @@ func (a *App) ImportBackup(c *fiber.Ctx) error {
 		time.Sleep(time.Second)
 		a.Restart()
 	}()
-	return c.JSON(fiber.Map{"ok": true, "restarting": true, "safety_backup": safety, "summary": f.Summary(enc)})
+	return c.JSON(fiber.Map{"ok": true, "restarting": true, "restore_id": id, "safety_backup": safety, "summary": f.Summary(enc)})
+}
+
+// BackupRestoreStatus reveals only the outcome for the unguessable ID given
+// to the admin who submitted the import.
+func (a *App) BackupRestoreStatus(c *fiber.Ctx) error {
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	var req struct {
+		RestoreID string `json:"restore_id"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, "invalid body")
+	}
+	return c.JSON(fiber.Map{"status": backup.RestoreStatus(a.Cfg.DataDir, req.RestoreID)})
 }
 
 // SendBackupTelegram sends a backup to the bot's chats now, with the

@@ -334,14 +334,24 @@ func TestBackupAndRestore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "master.key"), []byte("k1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	sshKey := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(sshKey, []byte("ssh-before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	id, err := u.backupDB(context.Background(), io.Discard, oldSHA, "test")
 	if err != nil || id == "" {
 		t.Fatalf("backup: %q %v", id, err)
 	}
 	mustExec("INSERT INTO t VALUES ('after')")
+	if err := os.WriteFile(sshKey, []byte("ssh-after"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	if err := u.restoreDB(io.Discard, id); err != nil {
 		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(sshKey); err != nil || string(raw) != "ssh-before" {
+		t.Fatal("panel SSH key was not restored")
 	}
 	db2, _ := sql.Open("sqlite", "file:"+dbPath)
 	defer db2.Close()

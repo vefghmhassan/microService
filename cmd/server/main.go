@@ -55,10 +55,14 @@ func main() {
 	}
 	// A backup imported from the dashboard is applied here, before anything
 	// else reads the database.
-	if ok, err := backup.ApplyPending(db, cfg.DataDir); err != nil {
-		log.Printf("backup: restore failed, keeping the current data (see restore.failed): %v", err)
-	} else if ok {
+	applied, restoreErr := backup.ApplyPending(db, cfg.DataDir)
+	if applied {
 		log.Printf("backup: restore applied")
+		if restoreErr != nil {
+			log.Printf("backup: could not finalize restore status: %v", restoreErr)
+		}
+	} else if restoreErr != nil {
+		log.Printf("backup: restore failed (see restore.failed): %v", restoreErr)
 	}
 	if err := database.SeedAdmin(db, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		log.Fatalf("seed: %v", err)
