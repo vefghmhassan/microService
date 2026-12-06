@@ -258,7 +258,7 @@ func (o *Orchestrator) previewAWSRename(ctx context.Context, s *models.Server, t
 				RequireMatch: requireMatch, Configs: entries}
 			matched, err := client.ApplyAWSConfigs(ctx, request)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", target.Name, err)
+				return nil, fmt.Errorf("سرور %q (#%d)، مقصد %q: %w", s.Name, s.ID, target.Name, err)
 			}
 			if len(matched) == 0 && ads && managed[target.ID] {
 				continue // Filtered or hidden servers may have no managed ads row.

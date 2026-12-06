@@ -140,23 +140,38 @@ func (v *VPNPanel) planAWSConfigEdits(ctx context.Context, catalog legacyAdsCata
 	}
 	connections := map[string][]candidate{}
 	holders := map[string][]uint{}
+	report := awsConfigMatchReport{}
 	for _, row := range catalog.byID {
 		name := strings.ToLower(row.Name)
 		holders[name] = append(holders[name], row.ID)
-		if row.Ads != in.Ads || (row.Address != "" && !addresses[row.Address]) {
+		if row.Address != "" && !addresses[row.Address] {
+			continue
+		}
+		if row.Ads != in.Ads {
+			if addresses[row.Address] {
+				report.reject(row.ID, "نوع انتشار متفاوت است")
+				report.wrongMode++
+			}
 			continue
 		}
 		form, err := v.readAWSConfigForm(ctx, row)
 		if err != nil {
 			return nil, err
 		}
-		if !addresses[form.values.Get("address")] || form.link == "" {
+		if !addresses[form.values.Get("address")] {
+			continue
+		}
+		report.sameMode++
+		if form.link == "" {
+			report.reject(row.ID, "لینک ذخیره‌شده خالی است")
 			continue
 		}
 		signature, err := awsConnectionSignature(form.link, in)
 		if err != nil {
+			report.reject(row.ID, "فرمت لینک قابل مقایسه نیست")
 			continue // An unrelated protocol on the same address may have no comparable link.
 		}
+		report.comparable = append(report.comparable, awsComparableRow{row.ID, form.link})
 		connections[signature] = append(connections[signature], candidate{row, form})
 	}
 	var edits []awsConfigEdit
@@ -193,7 +208,7 @@ func (v *VPNPanel) planAWSConfigEdits(ctx context.Context, catalog legacyAdsCata
 		edits = append(edits, edit)
 	}
 	if in.RequireMatch && len(edits) == 0 {
-		return nil, errors.New("no published configs match this AWS server")
+		return nil, report.noMatch(len(catalog.byID), addresses, in)
 	}
 	return edits, nil
 }

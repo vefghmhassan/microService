@@ -65,6 +65,30 @@ func TestAWSConfigRenameUsesExistingDestinationForms(t *testing.T) {
 	if err != nil || ids["one"] != 1 || linkWrites != 0 {
 		t.Fatalf("preview: ids=%v writes=%d error=%v", ids, linkWrites, err)
 	}
+	for _, tc := range []struct {
+		name, link, reason string
+		ads                bool
+	}{
+		{"address", strings.Replace(firstLink, "192.0.2.10", "192.0.2.30", 1), "رکوردی با آدرس‌های مورد انتظار پیدا نشد", false},
+		{"publication mode", firstLink, "#1 نوع انتشار متفاوت است", true},
+		{"client", strings.Replace(firstLink, "shared", "sensitive-fixture-id", 1), "#1 vless/443، اطلاعات کاربر یا مسیر متفاوت است", false},
+		{"settings", strings.Replace(firstLink, "type=tcp", "type=xhttp", 1), "#1 vless/443، تنظیمات اتصال متفاوت است", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := request
+			probe.Ads = tc.ads
+			probe.Configs = []AWSConfig{{Key: "one", Name: "Frankfurt-01-1", Link: tc.link}}
+			_, err := client.ApplyAWSConfigs(ctx, probe)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), "از 2 رکورد مقصد") {
+				t.Fatalf("unexpected no-match diagnostic: %v", err)
+			}
+			for _, secret := range []string{"vless://", "sensitive-fixture-id", "shared@", "security=none", "aws-1-812d"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Fatal("diagnostic exposed connection data")
+				}
+			}
+		})
+	}
 	request.Configs[0].Name = "other-1"
 	if _, err := client.ApplyAWSConfigs(ctx, request); err == nil || !strings.Contains(err.Error(), "already in use") {
 		t.Fatalf("conflicting name preview: %v", err)
