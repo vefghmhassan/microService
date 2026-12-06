@@ -21,6 +21,7 @@ import (
 type Link struct {
 	Email string `json:"email"`
 	URL   string `json:"url"`
+	Name  string `json:"name,omitempty"`
 }
 
 type obj = map[string]any

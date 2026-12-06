@@ -323,6 +323,15 @@ func (o *Orchestrator) adsConfigs(ctx context.Context, snap *Snapshot, d models.
 		if len(base) > 80 {
 			base = base[:80]
 		}
+		var ordinals []int
+		if s.IsAWS() && s.AWSConfigNumbers != "" {
+			var namedBase string
+			namedBase, ordinals, err = o.numberAWSUploads(ctx, s, links)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Name, err)
+			}
+			base = []rune(AdsBaseName(namedBase, true, d.Mode() == models.AdsBoth))
+		}
 		for i, link := range links {
 			// vpn-pannel's legacy import accepts these protocols as JSON.
 			// Keep their transport/auth settings through the existing builder.
@@ -332,8 +341,16 @@ func (o *Orchestrator) adsConfigs(ctx context.Context, snap *Snapshot, d models.
 					return nil, fmt.Errorf("%s: build ads JSON: %w", s.Name, err)
 				}
 			}
+			name := fmt.Sprintf("%s-%d", string(base), i+1)
+			if ordinals != nil {
+				name = fmt.Sprintf("%s-%d", string(base), ordinals[i])
+				link, err = linkgen.WithDisplayName(link, name)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", s.Name, err)
+				}
+			}
 			configs = append(configs, destination.ManagedAdsConfig{
-				Key: fmt.Sprintf("server/%d/%d", s.ID, i+1), Name: fmt.Sprintf("%s-%d", string(base), i+1),
+				Key: fmt.Sprintf("server/%d/%d", s.ID, i+1), Name: name,
 				Link: link, Country: s.Country,
 			})
 		}

@@ -17,6 +17,7 @@ import { CopyText } from '../components/CopyText'
 import { HostBadge } from '../components/HostBadge'
 import { ServerActions } from '../components/ServerActions'
 import { AWSReplaceSSHModal } from '../components/AWSSSHFields'
+import { AWSRenameControl } from '../components/AWSRenameControl'
 import { LightsailNetworkTab } from '../components/LightsailNetwork'
 import { ProbeTable } from '../components/ProbeTable'
 import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
@@ -47,6 +48,7 @@ export function ServerDetail() {
         title={<Space><Button type="text" icon={<ArrowRightOutlined />} onClick={() => nav('/servers')} />{flagEmoji(s.country)} {s.name}</Space>}
         subtitle={<Space wrap><StatusTag map={serverStatus} value={s.status} /><ServerMarks server={s} /><ServerIP server={s} showV4 /><IPAge server={s} /><CheckBadge server={s} /></Space>}
         extra={<Space wrap>
+          {aws && <AWSRenameControl key={id} server={s} onJob={(j) => openJob(j.id)} />}
           {aws && s.provider_account?.enabled !== false && ['active', 'filtered', 'aws_recovery', 'error'].includes(s.status) && (
             <Button onClick={() => setReplaceSSHOpen(true)}>جایگزینی کلید SSH</Button>
           )}
@@ -287,6 +289,7 @@ function Links({ id, active, available }: { id: number; active: boolean; availab
   const clean = error ? [] : data?.clean_links ?? []
   // QR browsing walks the direct links, then the clean-IP ones.
   const links = [...direct, ...clean]
+  const configName = links.some((link) => link.name) ? [{ title: 'نام کانفیگ', dataIndex: 'name', render: (name: string) => <span dir="auto">{name}</span> }] : []
   const [qr, setQr] = useState<number | null>(null)
   const cur = qr === null ? undefined : links[qr]
   const openJob = useOpenJob()
@@ -327,6 +330,7 @@ function Links({ id, active, available }: { id: number; active: boolean; availab
       <Table
         loading={isLoading} size="small" rowKey="url" dataSource={direct} pagination={{ pageSize: 20, hideOnSinglePage: true }}
         columns={[
+          ...configName,
           { title: 'کاربر', dataIndex: 'email', width: 160 },
           { title: 'لینک', dataIndex: 'url', render: (u: string) => <CopyText text={u} maxWidth={520} /> },
           { title: 'QR', width: 56, render: (_, l) => <Button size="small" icon={<QrcodeOutlined />} onClick={() => setQr(links.indexOf(l))} /> },
@@ -344,6 +348,7 @@ function Links({ id, active, available }: { id: number; active: boolean; availab
           <Table
             size="small" rowKey="url" dataSource={clean} pagination={{ pageSize: 20, hideOnSinglePage: true }}
             columns={[
+              ...configName,
               { title: 'کاربر', dataIndex: 'email', width: 160 },
               { title: 'لینک', dataIndex: 'url', render: (u: string) => <CopyText text={u} maxWidth={520} /> },
               { title: 'QR', width: 56, render: (_, l) => <Button size="small" icon={<QrcodeOutlined />} onClick={() => setQr(links.indexOf(l))} /> },
@@ -351,7 +356,7 @@ function Links({ id, active, available }: { id: number; active: boolean; availab
           />
         </>
       )}
-      <Modal open={!!cur} onCancel={() => setQr(null)} footer={null} width={380} centered title={cur && linkRemark(cur.url) || cur?.email}>
+      <Modal open={!!cur} onCancel={() => setQr(null)} footer={null} width={380} centered title={cur?.name || (cur && linkRemark(cur.url)) || cur?.email}>
         {cur && (
           <Flex vertical align="center" gap={12}>
             {/* White background keeps the code scannable in dark mode. */}

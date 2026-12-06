@@ -176,6 +176,9 @@ func (a *App) UpdateServer(c *fiber.Ctx) error {
 		return errJSON(c, fiber.StatusBadRequest, "invalid body")
 	}
 	if in.Name != nil {
+		if s.IsAWS() && *in.Name != s.Name {
+			return errJSON(c, fiber.StatusConflict, "برای تغییر نام AWS از مسیر aws-rename استفاده کنید")
+		}
 		s.Name = *in.Name
 	}
 	if in.Country != nil {

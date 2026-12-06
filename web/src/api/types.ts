@@ -495,6 +495,7 @@ export interface TemplateResponse {
 export interface Link {
   email: string
   url: string
+  name?: string
 }
 
 export interface CleanIP {

@@ -100,6 +100,9 @@ func (o *Orchestrator) prepareAWSAttachment(ctx context.Context, s *models.Serve
 	if s.Name == "" {
 		s.Name = inst.Name
 	}
+	if ValidAWSDisplayName(s.Name) {
+		s.AWSConfigNumbers = "{}"
+	}
 	s.Country = acc.Country
 	var loc *models.Location
 	if s.LocationID != 0 {

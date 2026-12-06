@@ -110,6 +110,9 @@ func (o *Orchestrator) QueueLightsailProvision(ctx context.Context, acc *models.
 				Country: strings.ToUpper(firstNonEmpty(p.Country, acc.Country)), Status: models.ServerStarting, SyncStatus: models.SyncPending,
 				AWSSetup: awsInstallPanel, IPFamily: models.FamilyV4, SSHUser: lightsailSSHUser,
 			}
+			if ValidAWSDisplayName(s.Name) {
+				s.AWSConfigNumbers = "{}"
+			}
 			newIdentity(&s, nil)
 			if err := tx.Create(&s).Error; err != nil {
 				return err

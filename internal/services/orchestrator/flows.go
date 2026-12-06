@@ -621,7 +621,7 @@ func (o *Orchestrator) moveDestination(ctx context.Context, r *jobs.Run, s *mode
 		fresh, dests, leftovers = dests, nil, true
 	}
 	for _, d := range dests {
-		res, err := d.ReplaceAddress(ctx, oldIP, host, s.Country)
+		res, err := d.ReplaceAddress(ctx, oldIP, host, destinationMoveCountry(s))
 		if errors.Is(err, destination.ErrNoNodes) {
 			r.Info("%s: no configs on %s; uploading", d.Name, oldIP)
 			fresh = append(fresh, d)
@@ -1051,11 +1051,15 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 		}
 		r.Logf("warn", "some links could not be built: %v", err)
 	}
-	if baseName == "" {
-		baseName = o.panelBaseName(s)
-	}
-	if baseName == "" {
-		baseName = strings.ToLower(firstNonEmpty(s.Country, "xx")) + "-" + s.Name
+	var ordinals []int
+	namedAWS := s.IsAWS() && s.AWSConfigNumbers != ""
+	if namedAWS {
+		baseName, ordinals, err = o.numberAWSUploads(ctx, s, urls)
+		if err != nil {
+			return err
+		}
+	} else if baseName == "" {
+		baseName = firstNonEmpty(o.panelBaseName(s), strings.ToLower(firstNonEmpty(s.Country, "xx"))+"-"+s.Name)
 	}
 	var errs []error
 	ok := 0
@@ -1090,7 +1094,12 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 				ok++
 				continue
 			}
-			err := d.Upload(ctx, destination.UploadRequest{Links: urls, BaseName: name, Country: s.Country, Ads: a})
+			var err error
+			if namedAWS {
+				err = o.uploadAWSConfigs(ctx, s, d, urls, ordinals, baseName, a)
+			} else {
+				err = d.Upload(ctx, destination.UploadRequest{Links: urls, BaseName: name, Country: s.Country, Ads: a})
+			}
 			if err != nil {
 				r.Logf("warn", "%s: %v", d.Name, err)
 				errs = append(errs, fmt.Errorf("%s: %w", d.Name, err))
@@ -1123,6 +1132,9 @@ func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Serv
 		return err
 	}
 	r.PublishServer(s)
+	if namedAWS {
+		return errors.Join(errs...)
+	}
 	return nil
 }
 

@@ -85,6 +85,23 @@ type awsTestDest struct {
 	failMove bool
 }
 
+func (d *awsTestDest) ApplyAWSConfigs(_ context.Context, in destination.AWSConfigsRequest) (map[string]uint, error) {
+	ids := make(map[string]uint, len(in.Configs))
+	var urls []string
+	for i, config := range in.Configs {
+		ids[config.Key] = uint(i + 1)
+		u, err := linkgen.WithDisplayName(config.Link, config.Name)
+		if err != nil {
+			return nil, err
+		}
+		urls = append(urls, u)
+	}
+	if in.Create && !in.Preview {
+		d.uploads = append(d.uploads, urls)
+	}
+	return ids, nil
+}
+
 func (d *awsTestDest) SetActive(_ context.Context, addr string, active bool) error {
 	d.active = append(d.active, fmt.Sprintf("%s:%t", addr, active))
 	return nil

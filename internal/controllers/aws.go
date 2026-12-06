@@ -38,6 +38,30 @@ func (a *App) DetachAWS(c *fiber.Ctx) error {
 	}
 }
 
+func (a *App) RenameAWS(c *fiber.Ctx) error {
+	s, err := a.server(c)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := c.BodyParser(&in); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, "invalid body")
+	}
+	job, err := a.Orch.QueueAWSRename(s, in.Name, source(c))
+	switch {
+	case err == nil:
+		return c.Status(fiber.StatusAccepted).JSON(job)
+	case errors.Is(err, orchestrator.ErrAWSRenameName):
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	case errors.Is(err, orchestrator.ErrAWSRenameUnavailable), errors.Is(err, orchestrator.ErrAWSRenamePending):
+		return errJSON(c, fiber.StatusConflict, err.Error())
+	default:
+		return err
+	}
+}
+
 func (a *App) LightsailCatalog(c *fiber.Ctx) error {
 	acc, err := a.account(c)
 	if err != nil {

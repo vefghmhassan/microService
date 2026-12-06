@@ -611,7 +611,7 @@ func (o *Orchestrator) restoreAWS(ctx context.Context, s *models.Server, op *aws
 			if err := o.checkpointAWS(o.DB, s, op); err != nil {
 				return err
 			}
-			res, err := mover.ReplaceAddressInactive(ctx, old, next, s.Country)
+			res, err := mover.ReplaceAddressInactive(ctx, old, next, destinationMoveCountry(s))
 			if errors.Is(err, destination.ErrNoNodes) && moving {
 				// The move may have committed before we recorded its result.
 				err = d.SetActive(ctx, next, false)

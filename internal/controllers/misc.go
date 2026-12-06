@@ -69,6 +69,9 @@ func (a *App) ListIPs(c *fiber.Ctx) error {
 	if st := c.Query("status"); st != "" {
 		q = q.Where("status = ?", st)
 	}
+	if kind := c.Query("kind"); kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
 	var ips []models.IPAddress
 	if err := q.Limit(500).Find(&ips).Error; err != nil {
 		return err

@@ -63,6 +63,7 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/servers", a.CreateServer)
 	p.Post("/servers/attach-aws", a.AttachAWS)
 	p.Post("/servers/:id/aws-detach", a.DetachAWS)
+	p.Post("/servers/:id/aws-rename", a.RenameAWS)
 	p.Put("/servers/:id/aws-ssh", a.UpdateAWSSSH)
 	p.Get("/servers/:id/lightsail-network", a.LightsailNetwork)
 	p.Post("/servers/:id/lightsail-network/apply", a.ApplyLightsailNetwork)

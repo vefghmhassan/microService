@@ -16,10 +16,14 @@ import (
 	"golang.org/x/net/html"
 )
 
-type legacyAdsRow struct {
+// PanelConfig describes a row in the destination admin catalog.
+type PanelConfig struct {
 	PanelNode
-	Ads bool
+	Ads     bool
+	Address string
 }
+
+type legacyAdsRow = PanelConfig
 
 type legacyAdsCatalog struct {
 	byName map[string]legacyAdsRow
@@ -235,7 +239,7 @@ func readLegacyAdsPage(doc *html.Node, page int) ([]legacyAdsRow, bool, error) {
 		return nil, false, errors.New("vpn-pannel config list is incomplete")
 	}
 	headRow := legacyTag(head, "tr", nil)
-	var idIndex, nameIndex, adsIndex, activeIndex = -1, -1, -1, -1
+	var idIndex, nameIndex, adsIndex, activeIndex, addressIndex = -1, -1, -1, -1, -1
 	for i, cell := range legacyChildren(headRow, "th") {
 		switch strings.ToLower(legacyText(cell)) {
 		case "id":
@@ -244,6 +248,8 @@ func readLegacyAdsPage(doc *html.Node, page int) ([]legacyAdsRow, bool, error) {
 			nameIndex = i
 		case "ads":
 			adsIndex = i
+		case "آدرس", "address":
+			addressIndex = i
 		case "فعال", "active":
 			activeIndex = i
 		}
@@ -270,7 +276,11 @@ func readLegacyAdsPage(doc *html.Node, page int) ([]legacyAdsRow, bool, error) {
 		if !knownAds || !knownActive {
 			return nil, false, fmt.Errorf("vpn-pannel config %d has an unrecognised ads or active value", id)
 		}
-		rows = append(rows, legacyAdsRow{PanelNode: PanelNode{ID: uint(id), Name: legacyText(cells[nameIndex]), Active: active}, Ads: ads})
+		var address string
+		if addressIndex >= 0 && addressIndex < len(cells) {
+			address = legacyText(cells[addressIndex])
+		}
+		rows = append(rows, legacyAdsRow{PanelNode: PanelNode{ID: uint(id), Name: legacyText(cells[nameIndex]), Active: active}, Ads: ads, Address: address})
 	}
 	more := legacyTag(doc, "a", func(n *html.Node) bool {
 		u, err := url.Parse(legacyAttr(n, "href"))

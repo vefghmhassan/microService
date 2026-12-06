@@ -7,6 +7,7 @@ import (
 
 	"microserver/internal/jobs"
 	"microserver/internal/models"
+	"microserver/internal/services/destination"
 	"microserver/internal/services/settings"
 	"microserver/internal/services/xui"
 )
@@ -14,6 +15,32 @@ import (
 type uploadParams struct {
 	BaseName  string `json:"base_name,omitempty"`
 	AWSPolicy bool   `json:"aws_policy,omitempty"`
+}
+
+func (o *Orchestrator) uploadAWSConfigs(ctx context.Context, s *models.Server, dest NamedDest, links []string, ordinals []int, base string, ads bool) error {
+	client, ok := dest.Destination.(awsConfigDestination)
+	if !ok {
+		return errors.New("پنل مقصد از انتشار کانفیگ‌های نام‌گذاری‌شدهٔ AWS پشتیبانی نمی‌کند")
+	}
+	both, err := o.awsDestinationUsesBoth(dest)
+	if err != nil {
+		return err
+	}
+	entries, err := awsDestinationConfigs(s, links, ordinals, base, ads, both)
+	if err != nil {
+		return err
+	}
+	ids, err := client.ApplyAWSConfigs(ctx, destination.AWSConfigsRequest{Create: true, Ads: ads, Country: s.Country,
+		CurrentAddress: LinkHost(s), PreviousAddress: s.UploadedIP, Configs: entries})
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if ids[entry.Key] == 0 {
+			return errors.New("پنل مقصد انتشار همهٔ کانفیگ‌های AWS را تأیید نکرد")
+		}
+	}
+	return nil
 }
 
 func (o *Orchestrator) awsFirstUploadPending(s *models.Server) (bool, error) {

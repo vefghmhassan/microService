@@ -26,6 +26,7 @@ export const jobStatus: Record<Job['status'], { label: string; color: string }> 
 }
 
 export const jobKind: Record<string, string> = {
+  aws_rename: 'تغییر نام سرور و کانفیگ‌ها',
   provision: 'ساخت سرور',
   aws_power: 'عملیات سرور AWS',
   lightsail_network: 'اعمال Ruleهای شبکه Lightsail',

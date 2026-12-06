@@ -258,6 +258,7 @@ type Server struct {
 	AWSOperation          string        `gorm:"type:text" json:"-"`
 	AWSSetup              string        `gorm:"not null;default:''" json:"aws_setup,omitempty"`
 	AWSPublications       string        `gorm:"type:text" json:"-"`
+	AWSConfigNumbers      string        `gorm:"type:text" json:"-"`
 	LightsailStaticIPName string        `json:"-"`
 	LightsailStaticIPARN  string        `json:"-"`
 

@@ -28,6 +28,9 @@ func (o *Orchestrator) AWSConfigLinks(ctx context.Context, s *models.Server) (di
 	}
 	defer remote.Close()
 	configs, err := o.awsConfigLinks(ctx, panel, s)
+	if err == nil && s.AWSConfigNumbers != "" {
+		err = o.nameAWSConfigLinks(s, &configs)
+	}
 	return configs.direct, configs.clean, configs.warning, err
 }
 
@@ -40,6 +43,11 @@ func (o *Orchestrator) TestAWSConfigs(ctx context.Context, s *models.Server) ([]
 	configs, err := o.awsConfigLinks(ctx, panel, s)
 	if err != nil {
 		return nil, err
+	}
+	if s.AWSConfigNumbers != "" {
+		if err := o.nameAWSConfigLinks(s, &configs); err != nil {
+			return nil, err
+		}
 	}
 	if len(configs.tests) == 0 {
 		return nil, errors.Join(errors.New("این سرور کانفیگی برای تست ندارد"), configs.warning)
@@ -87,7 +95,7 @@ func (o *Orchestrator) awsConfigLinks(ctx context.Context, panel Panel, s *model
 		}
 		remark := strings.TrimPrefix(in.Remark, ManagedPrefix)
 		t := byPort[in.Port]
-		if in.Remark != ManagedPrefix+t.Remark || in.Protocol != t.Protocol {
+		if remark != t.Remark || in.Protocol != t.Protocol || (in.NodeID != nil && *in.NodeID != 0) {
 			t = models.InboundTemplate{}
 		}
 		t.Settings, t.StreamSettings = string(in.Settings), string(in.StreamSettings)

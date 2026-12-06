@@ -64,7 +64,7 @@ var smartKinds = map[string]bool{
 
 // OnJobFinish queues a smart sync after jobs that change servers.
 func (o *Orchestrator) OnJobFinish(j *models.Job) {
-	if smartKinds[j.Kind] || j.Kind == KindAWSDetach || j.Kind == KindSyncAll ||
+	if smartKinds[j.Kind] || (j.Kind == KindAWSRename && j.Status == models.JobDone) || j.Kind == KindAWSDetach || j.Kind == KindSyncAll ||
 		j.Kind == KindNodeJoin || j.Kind == KindNodeLeave || j.Kind == KindNodeOnly {
 		o.QueueAdsSync()
 	}
@@ -74,7 +74,7 @@ func (o *Orchestrator) OnJobFinish(j *models.Job) {
 	if smartKinds[j.Kind] || j.Kind == KindNodeJoin || j.Kind == KindNodeLeave || j.Kind == KindNodeOnly {
 		o.QueueNodeSync()
 	}
-	if !smartKinds[j.Kind] {
+	if !smartKinds[j.Kind] && j.Kind != KindAWSRename {
 		return
 	}
 	o.QueueSmartSync(j.Kind != KindCheck)
@@ -138,6 +138,9 @@ func csvSet(v string) map[string]bool {
 // smartBase is the base name of a server's configs in vpn-pannel, without
 // picking a new number (uploadTo does that).
 func smartBase(s *models.Server) string {
+	if s.IsAWS() && s.AWSConfigNumbers != "" {
+		return s.Name
+	}
 	if s.PanelName != "" {
 		return s.PanelName
 	}

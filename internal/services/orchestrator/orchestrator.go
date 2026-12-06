@@ -51,6 +51,7 @@ const (
 	KindAWSPower      = "aws_power"
 	KindAWSDetach     = "aws_detach"
 	KindAWSPublishAll = "aws_publish_all"
+	KindAWSRename     = "aws_rename"
 
 	KindLightsailNetwork = "lightsail_network"
 )
@@ -91,6 +92,8 @@ type Orchestrator struct {
 	adsQueue              sync.Mutex
 	awsQueueMu            sync.Mutex
 	awsServerLocks        sync.Map
+	awsConfigLocks        sync.Map
+	awsRenameMu           sync.Mutex
 	lightsailAccountLocks sync.Map
 	nameMu                sync.Mutex // serialises panelBaseName number picks
 	smart                 smartState
@@ -236,6 +239,7 @@ func (o *Orchestrator) Register() {
 	o.Engine.Register(KindAWSDetach, o.awsDetach)
 	o.Engine.Register(KindLightsailNetwork, o.lightsailNetworkJob)
 	o.Engine.Register(KindAWSPublishAll, o.awsPublishAll)
+	o.Engine.Register(KindAWSRename, o.awsRename)
 	o.Engine.Register(KindCheck, o.check)
 	o.Engine.Register(KindInstall, o.install)
 	o.Engine.Register(KindSync, o.sync)
