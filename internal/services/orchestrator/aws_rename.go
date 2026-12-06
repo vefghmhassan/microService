@@ -161,7 +161,7 @@ func (o *Orchestrator) prepareAWSRename(ctx context.Context, r *jobs.Run, s *mod
 	if len(targets) != 0 {
 		r.Step("پیش‌بررسی نام‌ها در پنل مقصد")
 	}
-	changes, err := o.previewAWSRename(ctx, s, targets, links, awsNumbers(ls, numbers), name)
+	changes, err := o.previewAWSRename(ctx, r, s, targets, links, awsNumbers(ls, numbers), name)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func (o *Orchestrator) awsRenameTargets(s *models.Server) ([]NamedDest, error) {
 	return targets, nil
 }
 
-func (o *Orchestrator) previewAWSRename(ctx context.Context, s *models.Server, targets []NamedDest, links []string, ordinals []int, name string) ([]awsRenameChange, error) {
+func (o *Orchestrator) previewAWSRename(ctx context.Context, r *jobs.Run, s *models.Server, targets []NamedDest, links []string, ordinals []int, name string) ([]awsRenameChange, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
@@ -229,19 +229,17 @@ func (o *Orchestrator) previewAWSRename(ctx context.Context, s *models.Server, t
 	if err != nil {
 		return nil, err
 	}
-	managed, err := o.managedAdsDestinations()
-	if err != nil {
-		return nil, err
-	}
 	var out []awsRenameChange
 	for _, target := range targets {
 		client, ok := target.Destination.(awsConfigDestination)
 		if !ok {
 			return nil, fmt.Errorf("%s: پنل مقصد از تغییر نام AWS پشتیبانی نمی‌کند", target.Name)
 		}
-		modes := target.Ads
-		if len(modes) == 0 {
-			modes = []bool{false}
+		// Normal configs may still exist when the publication history only
+		// contains Ads, so inspect the normal mode on every destination.
+		modes := []bool{false}
+		if slices.Contains(target.Ads, true) {
+			modes = append(modes, true)
 		}
 		both, err := o.awsDestinationUsesBoth(target)
 		if err != nil {
@@ -252,23 +250,22 @@ func (o *Orchestrator) previewAWSRename(ctx context.Context, s *models.Server, t
 			if err != nil {
 				return nil, err
 			}
-			liveAds := s.Status == models.ServerActive && (s.LastCheckOK == nil || *s.LastCheckOK)
-			requireMatch := slices.Contains(published[target.ID], ads) && (!ads || !managed[target.ID] || liveAds)
 			request := destination.AWSConfigsRequest{Preview: true, Ads: ads, CurrentAddress: LinkHost(s), PreviousAddress: s.UploadedIP,
-				RequireMatch: requireMatch, Configs: entries}
+				RequireMatch: true, AllowMissingMode: ads || !slices.Contains(published[target.ID], ads), Configs: entries}
 			matched, err := client.ApplyAWSConfigs(ctx, request)
 			if err != nil {
 				return nil, fmt.Errorf("سرور %q (#%d)، مقصد %q: %w", s.Name, s.ID, target.Name, err)
 			}
-			if len(matched) == 0 && ads && managed[target.ID] {
-				continue // Filtered or hidden servers may have no managed ads row.
+			if len(matched) == 0 {
+				if ads {
+					r.Info("%s: برای این سرور رکورد Ads پیدا نشد", target.Name)
+				}
+				continue
 			}
-			if len(matched) != 0 {
-				request.Preview = false
-				request.RequireMatch = true
-				request.ExpectedIDs = matched
-				out = append(out, awsRenameChange{name: target.Name, client: client, request: request, matched: matched})
-			}
+			request.Preview = false
+			request.AllowMissingMode = false
+			request.ExpectedIDs = matched
+			out = append(out, awsRenameChange{name: target.Name, client: client, request: request, matched: matched})
 		}
 	}
 	if len(out) == 0 && len(published) == 0 {

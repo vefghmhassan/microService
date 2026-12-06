@@ -24,15 +24,17 @@ type AWSConfig struct {
 }
 
 type AWSConfigsRequest struct {
-	Preview         bool
-	Create          bool
-	RequireMatch    bool
-	Ads             bool
-	Country         string
-	CurrentAddress  string
-	PreviousAddress string
-	Configs         []AWSConfig
-	ExpectedIDs     map[string]uint
+	Preview      bool
+	Create       bool
+	RequireMatch bool
+	// An optional mode can be absent, but existing rows must still match.
+	AllowMissingMode bool
+	Ads              bool
+	Country          string
+	CurrentAddress   string
+	PreviousAddress  string
+	Configs          []AWSConfig
+	ExpectedIDs      map[string]uint
 }
 
 type awsConfigForm struct {
@@ -198,7 +200,7 @@ func (v *VPNPanel) planAWSConfigEdits(ctx context.Context, catalog legacyAdsCata
 		}
 		edits = append(edits, planned...)
 	}
-	if in.RequireMatch && len(edits) == 0 {
+	if in.RequireMatch && len(edits) == 0 && !(in.AllowMissingMode && report.sameMode == 0) {
 		return nil, report.noMatch(len(catalog.byID), addresses, in)
 	}
 	return edits, nil

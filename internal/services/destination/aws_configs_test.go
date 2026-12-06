@@ -67,6 +67,21 @@ func TestAWSConfigRenameUsesExistingDestinationForms(t *testing.T) {
 	if err != nil || ids["one"] != 1 || linkWrites != 0 {
 		t.Fatalf("preview: ids=%v writes=%d error=%v", ids, linkWrites, err)
 	}
+	missingAds := request
+	missingAds.Ads, missingAds.AllowMissingMode = true, true
+	if got, err := client.ApplyAWSConfigs(ctx, missingAds); err != nil || len(got) != 0 {
+		t.Fatalf("optional Ads mode matched %v: %v", got, err)
+	}
+	missingAds.Preview, missingAds.AllowMissingMode, missingAds.ExpectedIDs = false, false, ids
+	if _, err := client.ApplyAWSConfigs(ctx, missingAds); err == nil {
+		t.Fatal("an absent Ads record was silently accepted during apply")
+	}
+	optionalNormal := request
+	optionalNormal.AllowMissingMode = true
+	optionalNormal.Configs = []AWSConfig{{Key: "one", Name: "Frankfurt-01-1", Link: strings.Replace(firstLink, "shared", "other-client", 1)}}
+	if _, err := client.ApplyAWSConfigs(ctx, optionalNormal); err == nil || !strings.Contains(err.Error(), "#1 vless/443") {
+		t.Fatalf("an existing record with a different connection was ignored: %v", err)
+	}
 	for _, tc := range []struct {
 		name, link, reason string
 		ads                bool

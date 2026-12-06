@@ -20,6 +20,7 @@ type recordingAWSRename struct {
 	awsTestDest
 	mu              sync.Mutex
 	names           map[string]string
+	missingAds      bool
 	failPreviewOnce bool
 	failApplyOnce   bool
 }
@@ -27,6 +28,12 @@ type recordingAWSRename struct {
 func (d *recordingAWSRename) ApplyAWSConfigs(_ context.Context, req destination.AWSConfigsRequest) (map[string]uint, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if req.Ads && d.missingAds {
+		if !req.Preview || !req.AllowMissingMode {
+			return nil, errors.New("Ads rows do not exist on this destination")
+		}
+		return map[string]uint{}, nil
+	}
 	if req.Preview && d.failPreviewOnce {
 		d.failPreviewOnce = false
 		return nil, errors.New("name already in use")
@@ -48,6 +55,39 @@ func (d *recordingAWSRename) ApplyAWSConfigs(_ context.Context, req destination.
 		}
 	}
 	return result, nil
+}
+
+func TestAWSRenameUsesNormalConfigsWhenOnlyAdsIsRecorded(t *testing.T) {
+	o, _, panel, _, _, s := setupAWS(t, "aws_lightsail")
+	dest := &recordingAWSRename{names: map[string]string{}, missingAds: true}
+	o.Dests = func() []NamedDest {
+		return []NamedDest{{ID: 11, Name: "vpn-pannel", Ads: []bool{false, true}, Destination: dest}}
+	}
+	template := models.InboundTemplate{Remark: "aws", Scope: InboundAWS, Port: 443, Protocol: "vless", Enabled: true, Upload: true}
+	if err := o.DB.Create(&template).Error; err != nil {
+		t.Fatal(err)
+	}
+	panel.inbounds = []xui.Inbound{{ID: 1, Port: 443, Remark: "[ms] aws", Protocol: "vless", Enable: true,
+		Settings: `{"clients":[{"id":"identity-1","email":"one"},{"id":"identity-2","email":"two"}]}`, StreamSettings: `{"network":"tcp","security":"none"}`}}
+	if err := o.DB.Model(s).Updates(map[string]any{"aws_config_numbers": "", "uploaded_ip": s.IPv4,
+		"uploaded_at": time.Now(), "aws_publications": `{"11":[true]}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	job, err := o.QueueAWSRename(s, "US-sm2", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitJob(t, o, job.ID); got.Status != models.JobDone {
+		t.Fatalf("rename status=%s error=%q", got.Status, got.Error)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil || s.Name != "US-sm2" {
+		t.Fatalf("server name=%q err=%v", s.Name, err)
+	}
+	names := dest.storedNames()
+	want := map[string]string{awsDestKey(s, 1, false): "US-sm2-1", awsDestKey(s, 2, false): "US-sm2-2"}
+	if !maps.Equal(names, want) {
+		t.Fatalf("normal destination records were not renamed: %v", names)
+	}
 }
 
 func (d *recordingAWSRename) storedNames() map[string]string {
