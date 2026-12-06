@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -112,5 +114,99 @@ func TestAWSConfigRenameUsesExistingDestinationForms(t *testing.T) {
 	right, err2 := awsConnectionSignature(secondLink, request)
 	if err != nil || err2 != nil || left == right {
 		t.Fatal("configs on separate servers compared equal")
+	}
+}
+
+func TestAWSConfigRenameRetainsCopies(t *testing.T) {
+	const live = "vless://fixture@192.0.2.10:443?security=none&type=tcp#original"
+	const old = "vless://fixture@192.0.2.5:443?type=tcp&security=none#older"
+	const unrelated = "vless://fixture@192.0.2.20:443?security=none&type=tcp#other"
+	type row struct {
+		id                 uint
+		name, raw, address string
+		active             bool
+		writes             int
+	}
+	rows := []row{{2, "older", old, "192.0.2.5", true, 0}, {4, "original", live, "192.0.2.10", true, 0},
+		{7, "repeat-upload", live, "192.0.2.10", false, 0}, {9, "other-server", unrelated, "192.0.2.20", true, 0}}
+	var mu sync.Mutex
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/login":
+			http.SetCookie(w, &http.Cookie{Name: "admin_token", Value: "test-token"})
+			w.WriteHeader(http.StatusFound)
+		case "/admin/v2ray":
+			fmt.Fprint(w, `<table><thead><tr><th>ID</th><th>Name</th><th>Address</th><th>Ads</th><th>Active</th></tr></thead><tbody>`)
+			for _, row := range rows {
+				fmt.Fprintf(w, `<tr><td><input name="ids" value="%d">%d</td><td>%s</td><td>%s</td><td>-</td><td>%t</td></tr>`,
+					row.id, row.id, html.EscapeString(row.name), row.address, row.active)
+			}
+			fmt.Fprint(w, `</tbody></table>`)
+		default:
+			for i := range rows {
+				row := &rows[i]
+				path := fmt.Sprintf("/admin/v2ray/%d/edit", row.id)
+				if r.URL.Path != path {
+					continue
+				}
+				if r.Method == http.MethodGet {
+					fmt.Fprintf(w, `<form action="%s"><input name="name" value="%s"><input name="address" value="%s"><input name="port" value="443"><input name="protocol" value="vless"><textarea name="link">%s</textarea></form>`,
+						path, html.EscapeString(row.name), row.address, html.EscapeString(row.raw))
+					return
+				}
+				row.raw = r.FormValue("link")
+				u, err := url.Parse(row.raw)
+				if err != nil {
+					http.Error(w, "bad link", http.StatusBadRequest)
+					return
+				}
+				row.name, row.address = u.Fragment, u.Hostname()
+				row.writes++
+				http.Redirect(w, r, "/admin/v2ray", http.StatusFound)
+				return
+			}
+			t.Errorf("unexpected destination request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer panel.Close()
+	client := NewVPNPanel(panel.URL, "fixture", "fixture")
+	ctx := context.Background()
+	req := AWSConfigsRequest{Preview: true, RequireMatch: true, CurrentAddress: "192.0.2.10", PreviousAddress: "192.0.2.5",
+		Configs: []AWSConfig{{Key: "one", Name: "US-sm2-2", Link: live}}}
+	wantIDs := map[string]uint{"one": 4, "one/duplicate/2": 2, "one/duplicate/7": 7}
+	matched, err := client.ApplyAWSConfigs(ctx, req)
+	if err != nil || !maps.Equal(matched, wantIDs) {
+		t.Fatalf("preview matched %v: %v", matched, err)
+	}
+	req.Preview, req.ExpectedIDs = false, matched
+	for i := 0; i < 2; i++ {
+		got, err := client.ApplyAWSConfigs(ctx, req)
+		if err != nil || !maps.Equal(got, wantIDs) {
+			t.Fatalf("rename matched %v: %v", got, err)
+		}
+	}
+	req.Create, req.ExpectedIDs = true, nil
+	if got, err := client.ApplyAWSConfigs(ctx, req); err != nil || !maps.Equal(got, wantIDs) {
+		t.Fatalf("upload matched %v: %v", got, err)
+	}
+
+	req.Configs = append(req.Configs, AWSConfig{Key: "two", Name: "US-sm2-3", Link: live})
+	if _, err := client.ApplyAWSConfigs(ctx, req); err == nil || !strings.Contains(err.Error(), "US-sm2-2") || !strings.Contains(err.Error(), "US-sm2-3") {
+		t.Fatalf("ambiguous source allowed a change: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	wantRows := []row{{2, "US-sm2-2-2", strings.Replace(old, "#older", "#US-sm2-2-2", 1), "192.0.2.5", true, 1},
+		{4, "US-sm2-2", strings.Replace(live, "#original", "#US-sm2-2", 1), "192.0.2.10", true, 1},
+		{7, "US-sm2-2-7", strings.Replace(live, "#original", "#US-sm2-2-7", 1), "192.0.2.10", false, 1},
+		{9, "other-server", unrelated, "192.0.2.20", true, 0}}
+	for i, want := range wantRows {
+		if rows[i] != want {
+			t.Errorf("row %d: name=%q address=%q writes=%d, want name=%q address=%q writes=%d", want.id,
+				rows[i].name, rows[i].address, rows[i].writes, want.name, want.address, want.writes)
+		}
 	}
 }

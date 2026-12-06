@@ -1,6 +1,7 @@
 package destination
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -88,9 +90,14 @@ type awsConfigEdit struct {
 	link   string
 }
 
+type awsConfigCandidate struct {
+	row  legacyAdsRow
+	form awsConfigForm
+}
+
 // ApplyAWSConfigs uses the existing list and edit pages. Preview and apply both
-// resolve an exact connection to a row ID. A retry finds the same row even if
-// an earlier edit already changed its label.
+// resolve an exact connection to existing row IDs. A retry finds the same
+// records even if an earlier edit already changed their labels.
 func (v *VPNPanel) ApplyAWSConfigs(ctx context.Context, in AWSConfigsRequest) (map[string]uint, error) {
 	catalog, err := v.loadLegacyAdsCatalog(ctx)
 	if err != nil {
@@ -120,6 +127,7 @@ func (v *VPNPanel) ApplyAWSConfigs(ctx context.Context, in AWSConfigsRequest) (m
 
 func (v *VPNPanel) planAWSConfigEdits(ctx context.Context, catalog legacyAdsCatalog, in AWSConfigsRequest) ([]awsConfigEdit, error) {
 	addresses, keys, names := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	configAddresses, signatures, owners := map[string]string{}, map[string]string{}, map[string]string{}
 	if in.PreviousAddress != "" {
 		addresses[in.PreviousAddress] = true
 	}
@@ -132,13 +140,17 @@ func (v *VPNPanel) planAWSConfigEdits(ctx context.Context, catalog legacyAdsCata
 		if err != nil || address == "" {
 			return nil, errors.New("invalid AWS config connection data")
 		}
+		signature, err := awsConnectionSignature(config.Link, in)
+		if err != nil {
+			return nil, fmt.Errorf("%q: invalid AWS config connection data", config.Name)
+		}
+		if other := owners[signature]; other != "" {
+			return nil, fmt.Errorf("کانفیگ‌های فعلی %q و %q اتصال یکسان دارند؛ مشخص نیست کدام نام باید به رکورد مقصد داده شود", other, config.Name)
+		}
+		configAddresses[config.Key], signatures[config.Key], owners[signature] = address, signature, config.Name
 		keys[config.Key], names[name], addresses[address] = true, true, true
 	}
-	type candidate struct {
-		row  legacyAdsRow
-		form awsConfigForm
-	}
-	connections := map[string][]candidate{}
+	connections := map[string][]awsConfigCandidate{}
 	holders := map[string][]uint{}
 	report := awsConfigMatchReport{}
 	for _, row := range catalog.byID {
@@ -172,43 +184,76 @@ func (v *VPNPanel) planAWSConfigEdits(ctx context.Context, catalog legacyAdsCata
 			continue // An unrelated protocol on the same address may have no comparable link.
 		}
 		report.comparable = append(report.comparable, awsComparableRow{row.ID, form.link})
-		connections[signature] = append(connections[signature], candidate{row, form})
+		connections[signature] = append(connections[signature], awsConfigCandidate{row, form})
 	}
 	var edits []awsConfigEdit
-	usedIDs := map[uint]bool{}
 	for _, config := range in.Configs {
-		signature, err := awsConnectionSignature(config.Link, in)
-		if err != nil {
-			return nil, fmt.Errorf("%q: invalid AWS config connection data", config.Name)
-		}
-		matches := connections[signature]
-		if len(matches) > 1 || (len(matches) == 1 && usedIDs[matches[0].row.ID]) {
-			return nil, fmt.Errorf("multiple destination records match AWS config %q", config.Name)
-		}
+		matches := connections[signatures[config.Key]]
 		if len(matches) == 0 && !in.Create {
 			continue
 		}
-		edit := awsConfigEdit{config: config, link: config.Link}
-		if len(matches) == 1 {
-			edit.row, edit.form = matches[0].row, matches[0].form
-			usedIDs[edit.row.ID] = true
-			if !in.Create {
-				edit.link = edit.form.link
-			}
-		}
-		for _, holder := range holders[strings.ToLower(config.Name)] {
-			if holder != edit.row.ID {
-				return nil, fmt.Errorf("config name %q is already in use", config.Name)
-			}
-		}
-		edit.link, err = legacyAdsLink(edit.link, config.Name)
+		planned, err := awsConfigEditsForMatches(in.Create, config, configAddresses[config.Key], matches, holders, names)
 		if err != nil {
-			return nil, fmt.Errorf("%q: cannot set AWS config label", config.Name)
+			return nil, err
 		}
-		edits = append(edits, edit)
+		edits = append(edits, planned...)
 	}
 	if in.RequireMatch && len(edits) == 0 {
 		return nil, report.noMatch(len(catalog.byID), addresses, in)
+	}
+	return edits, nil
+}
+
+func awsConfigEditsForMatches(create bool, config AWSConfig, address string, matches []awsConfigCandidate, holders map[string][]uint, names map[string]bool) ([]awsConfigEdit, error) {
+	if len(matches) == 0 {
+		matches = []awsConfigCandidate{{}}
+	} else {
+		priority := func(candidate awsConfigCandidate) int {
+			switch {
+			case strings.EqualFold(candidate.row.Name, config.Name):
+				return 0
+			case candidate.form.values.Get("address") == address && candidate.row.Active:
+				return 1
+			case candidate.form.values.Get("address") == address:
+				return 2
+			default:
+				return 3
+			}
+		}
+		slices.SortFunc(matches, func(a, b awsConfigCandidate) int {
+			return cmp.Or(cmp.Compare(priority(a), priority(b)), cmp.Compare(a.row.ID, b.row.ID))
+		})
+	}
+	var edits []awsConfigEdit
+	for i, candidate := range matches {
+		edit := awsConfigEdit{config: config, row: candidate.row, form: candidate.form, link: config.Link}
+		if i != 0 {
+			// Distinguish retained copies by destination ID. The suffix stays
+			// stable when rows are reordered, activated, or removed.
+			suffix := fmt.Sprintf("-%d", candidate.row.ID)
+			base := []rune(config.Name)
+			edit.config.Name = string(base[:min(len(base), 100-len(suffix))]) + suffix
+			edit.config.Key = fmt.Sprintf("%s/duplicate/%d", config.Key, candidate.row.ID)
+			alias := strings.ToLower(edit.config.Name)
+			if names[alias] {
+				return nil, fmt.Errorf("config name %q is already requested", edit.config.Name)
+			}
+			names[alias] = true
+		}
+		if candidate.row.ID != 0 && (!create || i != 0) {
+			edit.link = candidate.form.link
+		}
+		for _, holder := range holders[strings.ToLower(edit.config.Name)] {
+			if holder != edit.row.ID {
+				return nil, fmt.Errorf("config name %q is already in use (رکورد #%d)", edit.config.Name, holder)
+			}
+		}
+		link, err := legacyAdsLink(edit.link, edit.config.Name)
+		if err != nil {
+			return nil, fmt.Errorf("%q: cannot set AWS config label", edit.config.Name)
+		}
+		edit.link = link
+		edits = append(edits, edit)
 	}
 	return edits, nil
 }

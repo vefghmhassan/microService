@@ -30,6 +30,11 @@ func (o *Orchestrator) uploadAWSConfigs(ctx context.Context, s *models.Server, d
 	if err != nil {
 		return err
 	}
+	if s.UploadedIP != "" && s.UploadedIP != LinkHost(s) {
+		if err := o.awsOwnsAddress(s, s.UploadedIP); err != nil {
+			return err
+		}
+	}
 	ids, err := client.ApplyAWSConfigs(ctx, destination.AWSConfigsRequest{Create: true, Ads: ads, Country: s.Country,
 		CurrentAddress: LinkHost(s), PreviousAddress: s.UploadedIP, Configs: entries})
 	if err != nil {

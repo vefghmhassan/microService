@@ -306,7 +306,7 @@ func applyAWSRename(ctx context.Context, r *jobs.Run, changes []awsRenameChange)
 			errs = append(errs, problem)
 			continue
 		}
-		r.Info("%s: نام %d کانفیگ تأیید شد", change.name, len(result))
+		r.Info("%s: نام %d رکورد مقصد تأیید شد", change.name, len(result))
 	}
 	return errors.Join(errs...)
 }
