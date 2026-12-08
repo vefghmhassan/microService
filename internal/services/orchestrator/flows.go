@@ -444,7 +444,9 @@ func (o *Orchestrator) rotateOnce(ctx context.Context, r *jobs.Run, prov provide
 	}
 	s.RotateCount++
 	s.Status = prevStatus
-	o.save(r, s)
+	o.save(r, s, "ipv4", "ip_ref", "ipv6", "ip_since", "provider_ref", "ssh_host_key", "applied_hash",
+		"sync_status", "xui_port", "xui_token", "node_token", "ip_cert", "cert_ip", "cert_not_after",
+		"identity_seed", "identity_ver", "reality_sni", "reality_sni_auto", "profile", "role", "rotate_count", "status")
 	o.poolUse(s)
 	if s.Family() == models.FamilyV6 {
 		r.Info("new IPv6 %s (old %s)", s.IPv6, oldPublic)
@@ -538,6 +540,12 @@ func (o *Orchestrator) rotate(ctx context.Context, r *jobs.Run) error {
 	if !r.Done("dest") {
 		r.Step("update vpn-pannel")
 		if err := o.moveDestination(ctx, r, s, oldUploaded); err != nil {
+			if s.AdsOnly {
+				s.Status, s.AdsOnlyPending, s.AdsOnlyError = models.ServerActive, enableAdsOnly, truncate(err.Error(), 500)
+				saveErr := o.DB.Model(s).Select("status", "ads_only_pending", "ads_only_error").Updates(s).Error
+				r.PublishServer(s)
+				return errors.Join(err, saveErr)
+			}
 			r.Logf("warn", "vpn-pannel: %v", err)
 		}
 		r.Mark("dest")
@@ -591,6 +599,11 @@ func (o *Orchestrator) fallbackToNextLocation(r *jobs.Run, s *models.Server) boo
 // by hand) gets the links uploaded fresh. It fails only when no panel could
 // be updated. A hostname that stays the same needs no move: DNS did it.
 func (o *Orchestrator) moveDestination(ctx context.Context, r *jobs.Run, s *models.Server, oldIP string) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	if s.AdsOnly {
+		return o.refreshAdsOnlyDirect(ctx, s, oldIP, true, nil)
+	}
 	host := LinkHost(s)
 	if oldIP != "" && oldIP == host {
 		if s.UploadedIP != host {
@@ -650,7 +663,7 @@ func (o *Orchestrator) moveDestination(ctx context.Context, r *jobs.Run, s *mode
 		}
 	}
 	if len(fresh) > 0 {
-		if err := o.uploadTo(ctx, r, s, "", fresh, nil); err != nil {
+		if err := o.uploadToLocked(ctx, r, s, "", fresh, nil); err != nil {
 			errs = append(errs, err)
 		} else {
 			moved += len(fresh)
@@ -734,7 +747,9 @@ func (o *Orchestrator) install(ctx context.Context, r *jobs.Run) error {
 		}
 	}
 	if !handed {
-		o.handOver(ctx, r, s, p, g)
+		if err := o.handOver(ctx, r, s, p, g); err != nil {
+			return err
+		}
 		r.Mark("finish")
 	}
 	s.Status = models.ServerActive
@@ -1025,6 +1040,22 @@ func AdsBaseName(base string, ads, both bool) string {
 // uploadTo sends the server's links to each of dests. It fails only when
 // none of them took the upload.
 func (o *Orchestrator) uploadTo(ctx context.Context, r *jobs.Run, s *models.Server, baseName string, dests []NamedDest, only map[uint]bool) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	return o.uploadToLocked(ctx, r, s, baseName, dests, only)
+}
+
+func (o *Orchestrator) uploadToLocked(ctx context.Context, r *jobs.Run, s *models.Server, baseName string, dests []NamedDest, only map[uint]bool) error {
+	if s.AdsOnly {
+		removed := s.PanelRemovedAt
+		s.PanelRemovedAt = nil
+		if err := o.refreshAdsOnlyDirect(ctx, s, s.UploadedIP, true, only); err != nil {
+			s.PanelRemovedAt = removed
+			return err
+		}
+		return o.DB.Model(s).Update("panel_removed_at", nil).Error
+	}
+
 	snap, err := LoadSnapshot(o.DB)
 	if err != nil {
 		return err
@@ -1212,6 +1243,11 @@ func splitIDs(v string) map[uint]bool {
 // wanted goes up again. A server whose uploaded set is unknown (uploaded
 // before this was tracked) is left alone.
 func (o *Orchestrator) reconcileUploads(ctx context.Context, r *jobs.Run, s *models.Server) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	if s.AdsOnly {
+		return o.refreshAdsOnlyDirect(ctx, s, s.UploadedIP, true, nil)
+	}
 	if s.UploadedAt == nil || s.UploadedIP == "" || s.UploadedInbounds == "" {
 		return nil
 	}
@@ -1261,7 +1297,7 @@ func (o *Orchestrator) reconcileUploads(ctx context.Context, r *jobs.Run, s *mod
 		r.Info("no inbound is marked for upload any more; vpn-pannel cleared")
 		return nil
 	}
-	if err := o.uploadTo(ctx, r, s, "", dests, keep); err != nil {
+	if err := o.uploadToLocked(ctx, r, s, "", dests, keep); err != nil {
 		// Cleared but not re-sent: keep the old list so the next sync
 		// uploads again instead of thinking nothing changed.
 		return fmt.Errorf("re-upload after removal: %w", err)
@@ -1282,6 +1318,11 @@ func (o *Orchestrator) unpublish(ctx context.Context, r *jobs.Run) error {
 	}
 	if s.IsAWS() && !awsCanUsePanel(s) {
 		return errors.New("AWS panel is suspended")
+	}
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	if s.AdsOnly || s.AdsOnlyPublishing {
+		return o.unpublishAdsOnly(ctx, r, s)
 	}
 	r.Step("remove configs from vpn-pannel")
 	addrs := []string{}
@@ -1458,6 +1499,15 @@ func (o *Orchestrator) retireResources(ctx context.Context, r *jobs.Run, s *mode
 	o.nodeLeave(ctx, r, s)
 	if s.Role == models.RoleMaster && o.Settings.Int(settings.NodeMasterID) == int(s.ID) {
 		_ = o.Settings.Set(map[string]string{settings.NodeMasterID: "0"})
+	}
+	if s.AdsOnly || s.AdsOnlyPublishing {
+		o.publicationMu.Lock()
+		err := o.removeKnownPublications(ctx, s)
+		o.publicationMu.Unlock()
+		if err != nil {
+			r.Logf("warn", "ads-only cleanup: %v", err)
+		}
+		return
 	}
 	if s.UploadedAt != nil || s.UploadedIP != "" {
 		o.deleteOnPanels(ctx, r, s.ID, panelAddrs(s))

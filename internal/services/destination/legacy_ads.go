@@ -197,6 +197,10 @@ func (v *VPNPanel) legacyAdminPage(ctx context.Context, path string) (*html.Node
 }
 
 func (v *VPNPanel) loadLegacyAdsCatalog(ctx context.Context) (legacyAdsCatalog, error) {
+	return v.loadConfigCatalog(ctx, true)
+}
+
+func (v *VPNPanel) loadConfigCatalog(ctx context.Context, uniqueNames bool) (legacyAdsCatalog, error) {
 	catalog := legacyAdsCatalog{byName: map[string]legacyAdsRow{}, byID: map[uint]legacyAdsRow{}}
 	for page := 1; ; page++ {
 		query := url.Values{"page_size": {"200"}, "sort": {"oldest"}, "page": {strconv.Itoa(page)}}
@@ -212,7 +216,7 @@ func (v *VPNPanel) loadLegacyAdsCatalog(ctx context.Context) (legacyAdsCatalog, 
 			if _, exists := catalog.byID[row.ID]; exists {
 				return catalog, errors.New("vpn-pannel returned the same row on multiple pages")
 			}
-			if _, exists := catalog.byName[row.Name]; exists {
+			if _, exists := catalog.byName[row.Name]; uniqueNames && exists {
 				return catalog, fmt.Errorf("vpn-pannel returned duplicate config name %q", row.Name)
 			}
 			catalog.byName[row.Name], catalog.byID[row.ID] = row, row

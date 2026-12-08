@@ -461,6 +461,30 @@ func (a *App) ReplaceServer(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusAccepted).JSON(j)
 }
 
+func (a *App) SetServerAdsOnly(c *fiber.Ctx) error {
+	s, err := a.server(c)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.BodyParser(&in); err != nil || in.Enabled == nil {
+		return errJSON(c, fiber.StatusBadRequest, "وضعیت فقط ادز را مشخص کنید")
+	}
+	j, err := a.Orch.QueueServerAdsOnly(s.ID, *in.Enabled, source(c))
+	if errors.Is(err, orchestrator.ErrServerAdsOnlyConflict) {
+		return errJSON(c, fiber.StatusConflict, err.Error())
+	}
+	if err != nil {
+		return err
+	}
+	if j == nil {
+		return c.SendStatus(fiber.StatusNoContent)
+	}
+	return c.Status(fiber.StatusAccepted).JSON(j)
+}
+
 // scheduledDeleteDelay is how long after "remove from panels and delete"
 // the server itself is deleted (server.delete_delay_min, at least a minute).
 func (a *App) scheduledDeleteDelay() time.Duration {

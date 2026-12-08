@@ -388,7 +388,13 @@ type Server struct {
 	ReplacingAt *time.Time `json:"replacing_at"`
 	// PanelRemovedAt is set when the server's configs were taken out of
 	// every vpn-pannel by hand (the server itself stays); an upload clears it.
-	PanelRemovedAt *time.Time `json:"panel_removed_at"`
+	PanelRemovedAt    *time.Time `json:"panel_removed_at"`
+	AdsOnly           bool       `gorm:"not null;default:false" json:"ads_only"`
+	AdsOnlyPending    string     `gorm:"size:12;not null;default:''" json:"ads_only_pending,omitempty"`
+	AdsOnlyPublishing bool       `gorm:"not null;default:false" json:"-"`
+	AdsOnlyRecords    string     `gorm:"type:text" json:"-"`
+	AdsOnlyAttemptAt  *time.Time `json:"-"`
+	AdsOnlyError      string     `gorm:"size:500;not null;default:''" json:"ads_only_error,omitempty"`
 	// DeleteAt is when a scheduled full deletion runs (nil = none).
 	DeleteAt  *time.Time `gorm:"index" json:"delete_at"`
 	LastError string     `gorm:"type:text" json:"last_error"`

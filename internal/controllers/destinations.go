@@ -175,6 +175,8 @@ func MigrateLegacyDestination(db *gorm.DB, st *settings.Store) error {
 // uploadToDestinations sends configs to the chosen destinations (all enabled
 // ones when ids is empty) and reports per panel.
 func (a *App) uploadToDestinations(ctx context.Context, ids []uint, req destination.UploadRequest, adsOverride *bool) ([]fiber.Map, error) {
+	defer a.Orch.LockPublication()()
+	ordinaryErr := a.Orch.CheckOrdinaryImport(req.Links)
 	q := a.DB.Where("enabled = ?", true)
 	if len(ids) > 0 {
 		q = a.DB.Where("id IN ?", ids)
@@ -199,6 +201,10 @@ func (a *App) uploadToDestinations(ctx context.Context, ids []uint, req destinat
 		var errs []string
 		sets := 0
 		for _, a := range ads {
+			if !a && ordinaryErr != nil {
+				errs = append(errs, ordinaryErr.Error())
+				continue
+			}
 			if a && managed[d.ID] {
 				if len(ads) == 1 {
 					errs = append(errs, "ادز این پنل از منوی سرورهای ادز منتشر می‌شود")

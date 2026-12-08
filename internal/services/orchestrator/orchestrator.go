@@ -89,6 +89,7 @@ type Orchestrator struct {
 	Engine   *jobs.Engine
 
 	adsRun                sync.Mutex
+	publicationMu         sync.Mutex
 	adsQueue              sync.Mutex
 	awsQueueMu            sync.Mutex
 	awsServerLocks        sync.Map
@@ -233,6 +234,7 @@ func (o *Orchestrator) defaultDests() []NamedDest {
 // Register wires every job kind into the engine.
 func (o *Orchestrator) Register() {
 	o.Engine.Register(KindAdsSync, o.syncAds)
+	o.Engine.Register(KindServerAdsOnly, o.syncServerAdsOnly)
 	o.Engine.Register(KindProvision, o.provision)
 	o.Engine.Register(KindRotate, o.rotate)
 	o.Engine.Register(KindAWSPower, o.awsPower)

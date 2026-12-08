@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Checkbox, Dropdown, Flex, Modal, Space, Typography } from 'antd'
-import { MoreOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons'
-import { cancelScheduledDelete, deleteServer, keys, scheduleDelete, serverAction, useAction, useSettings } from '../api/hooks'
+import { NotificationOutlined, MoreOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons'
+import { cancelScheduledDelete, deleteServer, keys, put, scheduleDelete, serverAction, useAction, useSettings } from '../api/hooks'
 import { minutesLabel } from '../lib/format'
 import type { Job, Server } from '../api/types'
 import { publicIP } from './ServerIP'
@@ -30,15 +30,46 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
     success: `کانفیگ‌ها در حال حذف از پنل‌ها؛ سرور ${delay} بعد حذف می‌شود`, invalidate: inv, onSuccess: (j) => onJob?.(j as Job),
   })
   const unschedule = useAction(() => cancelScheduledDelete(server.id), { success: 'حذف زمان‌بندی‌شده لغو شد', invalidate: inv })
+  const setAdsOnly = useAction((enabled: boolean) => put<Job | undefined>(`/servers/${server.id}/ads-only`, { enabled }), {
+    success: 'تغییر حالت انتشار در صف قرار گرفت', invalidate: [...inv, ['ads-servers']],
+    onSuccess: (j) => { if (j) onJob?.(j) },
+  })
+  const enableAdsOnly = server.ads_only_pending ? server.ads_only_pending === 'enable' : !server.ads_only
+  const adsOnlyItem = server.role !== 'master' && !server.delete_at ? [{
+    key: 'ads-only', icon: <NotificationOutlined />,
+    label: server.ads_only_error ? 'تلاش مجدد برای تغییر حالت ادز' :
+      server.ads_only_pending ? 'در حال تغییر حالت ادز' : server.ads_only ? 'بازگشت به انتشار عادی' : 'انتشار فقط ادز',
+    disabled: setAdsOnly.isPending || (!!server.ads_only_pending && !server.ads_only_error) || server.status !== 'active',
+  }] : []
+  if (server.ads_only_pending && server.ads_only_error && server.status === 'active' && !server.delete_at) {
+    adsOnlyItem.push({
+      key: 'ads-only-reverse', icon: <NotificationOutlined />,
+      label: enableAdsOnly ? 'بازگشت به انتشار عادی' : 'برگشت به حالت فقط ادز',
+      disabled: setAdsOnly.isPending,
+    })
+  }
   const busy = ['creating', 'rotating', 'installing', 'configuring', 'deleting', 'stopping', 'starting'].includes(server.status)
   const canKeep = server.provider_account?.capabilities?.can_keep_old_ip
 
-  const more = menuActions.filter((a) => a.show(server) && (awsAvailable || a.key === awsDetachAction)).flatMap((a) => [
+  const more = [...adsOnlyItem, ...menuActions.filter((a) => a.show(server) && (awsAvailable || a.key === awsDetachAction)).flatMap((a) => [
     ...(a.divider ? [{ type: 'divider' as const }] : []),
     { key: a.key, icon: a.icon, label: a.label(server, delay), danger: a.danger, disabled: !canRun(a, server) },
-  ])
+  ])]
 
   const onMenu = (key: string) => {
+    if (key === 'ads-only' || key === 'ads-only-reverse') {
+      const enabled = key === 'ads-only-reverse' ? !enableAdsOnly : enableAdsOnly
+      modal.confirm({
+        title: enabled ? `انتشار ${server.name} فقط برای ادز` : `بازگشت ${server.name} به انتشار عادی`,
+        content: enabled
+          ? 'پس از تأیید انتشار ادز، کانفیگ‌های عادی همین سرور از پنل‌های مقصد حذف می‌شوند.'
+          : 'کانفیگ‌های عادی با آدرس و تنظیمات فعلی دوباره منتشر می‌شوند.',
+        okText: enabled ? 'فعال‌کردن فقط ادز' : 'بازگشت به انتشار عادی',
+        cancelText: 'انصراف',
+        onOk: () => setAdsOnly.mutateAsync(enabled),
+      })
+      return
+    }
     const a = menuActions.find((x) => x.key === key)
     const go = () => {
       switch (key) {

@@ -669,6 +669,12 @@ func (o *Orchestrator) nodeBalancerFor(snap *Snapshot, g nodeGroup, selected map
 // nodeSync is the node_sync job: the balancer configs of nodeGroups in
 // every vpn-pannel, rebuilt from the nodes that work right now.
 func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	return o.syncNodePublication(ctx, r, nil)
+}
+
+func (o *Orchestrator) syncNodePublication(ctx context.Context, r *jobs.Run, adsOnly *bool) error {
 	o.nodes.run.Lock()
 	defer o.nodes.run.Unlock()
 
@@ -706,10 +712,15 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 		destByID[d.ID] = d
 	}
 
+	normal, err := o.normalPublicationSelection()
+	if err != nil {
+		return err
+	}
 	wanted, changed, failed := 0, 0, 0
 	for _, g := range groups {
 		loc := g
-		items, off := o.nodeBalancer(snap, g)
+		normalItems, normalOff := o.nodeBalancerFor(snap, g, normal)
+		adsItems, adsOff := o.nodeBalancer(snap, g)
 		prof := nodeProfile(g)
 		for _, d := range dests {
 			if _, ok := d.Destination.(SmartDestination); !ok {
@@ -723,8 +734,12 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 				ads = []bool{false}
 			}
 			for _, a := range ads {
-				if a && managed[d.ID] {
+				if (adsOnly != nil && *adsOnly != a) || (a && managed[d.ID]) {
 					continue
+				}
+				items, off := normalItems, normalOff
+				if a {
+					items, off = adsItems, adsOff
 				}
 				k := key{loc.ModeID, d.ID, a}
 				w := smartWant{
@@ -749,7 +764,13 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 				// is the same kind of node in vpn-pannel.
 				tmp := models.SmartUpload{Name: row.Name, PanelNodeID: row.PanelNodeID, Hash: row.Hash,
 					Outbounds: row.Outbounds, Active: row.Active, PushedAt: row.PushedAt}
-				did, err := o.pushSmart(ctx, r, w, &tmp, false)
+				var did bool
+				var err error
+				if adsOnly != nil {
+					did, err = o.pushDerivedPublication(ctx, w, &tmp)
+				} else {
+					did, err = o.pushSmart(ctx, r, w, &tmp, false)
+				}
 				if did {
 					changed++
 				}
@@ -772,14 +793,25 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 		gone = append(gone, row)
 	}
 	for _, row := range gone {
-		if row.Ads && managed[row.DestinationID] {
+		if (adsOnly != nil && *adsOnly != row.Ads) || (row.Ads && managed[row.DestinationID]) {
 			continue
 		}
 		d, ok := destByID[row.DestinationID]
 		if sd, isSmart := d.Destination.(SmartDestination); ok && isSmart && row.Name != "" {
-			n, err := sd.FindByName(ctx, row.Name)
-			if err == nil && n.ID != 0 {
-				err = sd.DeleteNode(ctx, n.ID)
+			var err error
+			if adsOnly != nil {
+				tracked := &models.SmartUpload{PanelNodeID: row.PanelNodeID, Name: row.Name}
+				panel, rows, record, readErr := readDerivedPublication(ctx, d, tracked, row.Ads)
+				err = readErr
+				if err == nil {
+					err = removeDerivedPublication(ctx, panel, rows, record)
+				}
+			} else {
+				n, findErr := sd.FindByName(ctx, row.Name)
+				err = findErr
+				if err == nil && n.ID != 0 {
+					err = sd.DeleteNode(ctx, n.ID)
+				}
 			}
 			if err != nil {
 				failed++
@@ -793,7 +825,7 @@ func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
 		o.DB.Delete(row)
 	}
 	r.Info("balancer configs: %d wanted, %d pushed or changed, %d failed", wanted, changed, failed)
-	if failed > 0 && changed == 0 && failed == wanted {
+	if failed > 0 && (adsOnly != nil || (changed == 0 && failed == wanted)) {
 		return errors.New("every balancer config push failed")
 	}
 	return nil
@@ -837,6 +869,15 @@ func (o *Orchestrator) nodeOnly(ctx context.Context, r *jobs.Run) error {
 	r.Step("remove the servers' configs from vpn-pannel")
 	for i := range servers {
 		s := &servers[i]
+		if s.AdsOnly {
+			o.publicationMu.Lock()
+			err := o.refreshAdsOnlyDirect(ctx, s, s.UploadedIP, false, nil)
+			o.publicationMu.Unlock()
+			if err != nil {
+				r.Logf("warn", "%s: %v", s.Name, err)
+			}
+			continue
+		}
 		// Not deleteOnPanels: that keeps an address a live server uses,
 		// and here the live server is the one being cleared.
 		for _, addr := range panelAddrs(s) {

@@ -41,6 +41,13 @@ export function ServerMarks({ server }: { server: Server }) {
           <Tag color={server.cert_not_after && new Date(server.cert_not_after).getTime() > Date.now() ? 'green' : 'warning'} icon={<LockOutlined />}>SSL IP</Tag>
         </Tooltip>
       )}
+      {(server.ads_only || server.ads_only_pending) && (
+        <Tooltip title={server.ads_only_error}>
+          <Tag color={server.ads_only_error ? 'error' : server.ads_only_pending ? 'processing' : 'purple'}>
+            {server.ads_only_error ? 'خطا در تغییر حالت ادز' : server.ads_only_pending ? 'در حال تغییر حالت ادز' : 'فقط ادز'}
+          </Tag>
+        </Tooltip>
+      )}
       {server.delete_at && <DeleteCountdown at={server.delete_at} />}
       {server.panel_removed_at && !server.delete_at && (
         <Tooltip title="کانفیگ‌های این سرور از پنل‌های مقصد حذف شده‌اند">

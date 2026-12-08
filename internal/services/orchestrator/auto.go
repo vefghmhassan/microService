@@ -460,7 +460,7 @@ func (o *Orchestrator) discardCandidate(ctx context.Context, r *jobs.Run, prov p
 // handOver runs after an install job's config test: either hand over a
 // replaced server's configs in vpn-pannel, or upload fresh links. Only the
 // inbounds the test passed (g) end up there.
-func (o *Orchestrator) handOver(ctx context.Context, r *jobs.Run, s *models.Server, p InstallParams, g gateResult) {
+func (o *Orchestrator) handOver(ctx context.Context, r *jobs.Run, s *models.Server, p InstallParams, g gateResult) error {
 	if len(g.Failed) > 0 {
 		o.notify("⚠️ سرور %s: %d از %d کانفیگ در تست کار کرد و فقط همان‌ها روی پنل می‌روند.\nردشده: %s",
 			s.Name, len(g.Passed), g.Total, strings.Join(g.Failed, "، "))
@@ -469,7 +469,10 @@ func (o *Orchestrator) handOver(ctx context.Context, r *jobs.Run, s *models.Serv
 		var old models.Server
 		if err := o.DB.First(&old, p.ReplaceServerID).Error; err != nil {
 			r.Logf("warn", "server to replace (%d): %v", p.ReplaceServerID, err)
-			return
+			return nil
+		}
+		if old.AdsOnly {
+			return o.handOverAdsOnly(ctx, r, s, &old, g.only())
 		}
 		if old.PanelName != "" && s.PanelName == "" {
 			// The configs keep their names in vpn-pannel; so does the server.
@@ -490,7 +493,7 @@ func (o *Orchestrator) handOver(ctx context.Context, r *jobs.Run, s *models.Serv
 				r.Logf("error", "vpn-pannel: %v; %s is kept", err, old.Name)
 				o.DB.Model(&old).Update("replacing_at", nil)
 				o.notify("❌ کانفیگ‌های سالم %s روی پنل نرفت (%s)؛ سرور قبلی %s حذف نشد.", s.Name, truncate(err.Error(), 200), old.Name)
-				return
+				return nil
 			}
 		case p.Upload != nil && *p.Upload:
 			if err := o.uploadLinks(ctx, r, s, p.BaseName, g.only()); err != nil {
@@ -507,13 +510,14 @@ func (o *Orchestrator) handOver(ctx context.Context, r *jobs.Run, s *models.Serv
 			r.Logf("warn", "delete %s: %v", old.Name, err)
 		}
 		o.notify("🌍 سرور %s فیلتر بود و با %s (%s) جایگزین شد", old.Name, s.Name, LinkHost(s))
-		return
+		return nil
 	}
 	if p.Upload != nil && *p.Upload {
 		if err := o.uploadLinks(ctx, r, s, p.BaseName, g.only()); err != nil {
 			r.Logf("warn", "upload to vpn-pannel failed: %v", err)
 		}
 	}
+	return nil
 }
 
 // replaceWithWorking is the hand-over of a replaced server when some of the

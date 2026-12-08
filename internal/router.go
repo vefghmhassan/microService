@@ -73,6 +73,7 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/servers/bulk", a.BulkServerAction)
 	p.Get("/servers/:id", a.GetServer)
 	p.Put("/servers/:id", a.UpdateServer)
+	p.Put("/servers/:id/ads-only", a.SetServerAdsOnly)
 	p.Delete("/servers/:id", a.ServerAction(orchestrator.KindDelete))
 	p.Post("/servers/:id/rotate", a.ServerAction(orchestrator.KindRotate))
 	p.Post("/servers/:id/check", a.ServerAction(orchestrator.KindCheck))

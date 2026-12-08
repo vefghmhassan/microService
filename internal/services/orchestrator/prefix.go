@@ -115,7 +115,7 @@ func (o *Orchestrator) rotateInPrefix(ctx context.Context, r *jobs.Run, s *model
 	old := s.IPv6
 	s.IPv6 = next
 	s.RotateCount++
-	o.save(r, s)
+	o.save(r, s, "ipv6", "rotate_count")
 	r.Set("prefix_rotations", strconv.Itoa(prefixRotations(r)+1))
 	r.Info("new IPv6 %s in the same /64 (old %s)", next, old)
 	return &providers.RotateResult{OldIP: old}, nil

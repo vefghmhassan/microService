@@ -564,6 +564,14 @@ func (o *Orchestrator) awsOwnsAddress(s *models.Server, address string) error {
 }
 
 func (o *Orchestrator) suspendAWS(ctx context.Context, s *models.Server, targets []NamedDest) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	if s.AdsOnly {
+		if s.PanelRemovedAt != nil {
+			return nil
+		}
+		return o.suspendAdsOnlyDirect(ctx, s)
+	}
 	if len(targets) == 0 {
 		return nil
 	}
@@ -585,6 +593,14 @@ type inactiveAddressMover interface {
 }
 
 func (o *Orchestrator) restoreAWS(ctx context.Context, s *models.Server, op *awsOperation, targets []NamedDest) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	if s.AdsOnly {
+		if s.PanelRemovedAt != nil {
+			return nil
+		}
+		return o.refreshAdsOnlyDirect(ctx, s, s.UploadedIP, true, nil)
+	}
 	old, next := s.UploadedIP, LinkHost(s)
 	if len(targets) != 0 {
 		for _, addr := range []string{next, s.CDNHostname} {

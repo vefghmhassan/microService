@@ -129,7 +129,7 @@ func (o *Orchestrator) PreviewAds(ctx context.Context, policy models.AdsServerPo
 			out = append(out, item)
 			continue
 		}
-		result, err := o.publishAds(ctx, snap, d, policy, &models.AdsDestinationSync{}, true)
+		result, err := o.publishAds(ctx, snap, d, policy, &models.AdsDestinationSync{}, true, 0)
 		if err != nil {
 			item.Error = err.Error()
 		} else {
@@ -141,6 +141,16 @@ func (o *Orchestrator) PreviewAds(ctx context.Context, policy models.AdsServerPo
 }
 
 func (o *Orchestrator) syncAds(ctx context.Context, r *jobs.Run) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
+	return o.syncAdsLocked(ctx, r)
+}
+
+func (o *Orchestrator) syncAdsLocked(ctx context.Context, r *jobs.Run) error {
+	return o.syncAdsExcluding(ctx, r, 0)
+}
+
+func (o *Orchestrator) syncAdsExcluding(ctx context.Context, r *jobs.Run, excluded uint) error {
 	o.adsRun.Lock()
 	defer o.adsRun.Unlock()
 	policy, err := LoadAdsPolicy(o.DB)
@@ -176,7 +186,7 @@ func (o *Orchestrator) syncAds(ctx context.Context, r *jobs.Run) error {
 		if policy.Enabled && d.Enabled && d.SupportsAds() && duplicates[strings.TrimRight(d.URL, "/")] {
 			err = errors.New("این آدرس برای بیش از یک پنل ادز ثبت شده است")
 		} else {
-			result, err = o.publishAds(ctx, snap, d, policy, &state, false)
+			result, err = o.publishAds(ctx, snap, d, policy, &state, false, excluded)
 		}
 		if err != nil {
 			state.Error = truncate(err.Error(), 500)
@@ -205,7 +215,7 @@ func (o *Orchestrator) syncAds(ctx context.Context, r *jobs.Run) error {
 	return errors.Join(failures...)
 }
 
-func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.Destination, policy models.AdsServerPolicy, state *models.AdsDestinationSync, preview bool) (destination.ManagedAdsResult, error) {
+func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.Destination, policy models.AdsServerPolicy, state *models.AdsDestinationSync, preview bool, excluded uint) (destination.ManagedAdsResult, error) {
 	client := destination.NewVPNPanel(d.URL, d.Email, string(d.Password))
 	remote, err := client.ManagedAdsStatus(ctx)
 	legacy := errors.Is(err, destination.ErrManagedAdsUnavailable)
@@ -225,6 +235,15 @@ func (o *Orchestrator) publishAds(ctx context.Context, snap *Snapshot, d models.
 			var selected map[uint]bool
 			if enabled {
 				selected = splitIDs(policy.ServerIDs)
+				var forced []uint
+				if err := o.DB.Model(&models.Server{}).Where("ads_only = ? OR ads_only_publishing = ?", true, true).Pluck("id", &forced).Error; err != nil {
+					return remote, err
+				}
+				for _, id := range forced {
+					if id != excluded {
+						selected[id] = true
+					}
+				}
 			}
 			request.Configs, err = o.adsConfigs(ctx, snap, d, selected)
 			if err != nil {

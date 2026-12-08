@@ -323,6 +323,9 @@ export interface Server extends DNSFields {
   traffic_limit_gb: number
   replacing_at: string | null
   panel_removed_at?: string | null
+  ads_only?: boolean
+  ads_only_pending?: 'enable' | 'disable'
+  ads_only_error?: string
   delete_at?: string | null
   last_error: string
   created_at: string

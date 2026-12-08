@@ -57,6 +57,8 @@ func (o *Orchestrator) QueueAWSRename(s *models.Server, name, source string) (*m
 }
 
 func (o *Orchestrator) awsRename(ctx context.Context, r *jobs.Run) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
 	var params awsRenameParams
 	if err := r.Params(&params); err != nil {
 		return err
@@ -199,6 +201,9 @@ func (o *Orchestrator) awsRenameLinks(ctx context.Context, s *models.Server, vis
 }
 
 func (o *Orchestrator) awsRenameTargets(s *models.Server) ([]NamedDest, error) {
+	if s.AdsOnly {
+		return o.adsOnlyRenameTargets(s)
+	}
 	published, err := awsPublished(s)
 	if err != nil {
 		return nil, err
@@ -238,7 +243,9 @@ func (o *Orchestrator) previewAWSRename(ctx context.Context, r *jobs.Run, s *mod
 		// Normal configs may still exist when the publication history only
 		// contains Ads, so inspect the normal mode on every destination.
 		modes := []bool{false}
-		if slices.Contains(target.Ads, true) {
+		if s.AdsOnly {
+			modes = []bool{true}
+		} else if slices.Contains(target.Ads, true) {
 			modes = append(modes, true)
 		}
 		both, err := o.awsDestinationUsesBoth(target)
@@ -268,7 +275,7 @@ func (o *Orchestrator) previewAWSRename(ctx context.Context, r *jobs.Run, s *mod
 			out = append(out, awsRenameChange{name: target.Name, client: client, request: request, matched: matched})
 		}
 	}
-	if len(out) == 0 && len(published) == 0 {
+	if len(out) == 0 && len(published) == 0 && !s.AdsOnly {
 		return nil, errors.New("کانفیگ قدیمی این سرور در مقصدهای فعلی پیدا نشد")
 	}
 	return out, nil

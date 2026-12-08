@@ -367,8 +367,14 @@ func hashOf(parts ...string) string {
 }
 
 func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
+	o.publicationMu.Lock()
+	defer o.publicationMu.Unlock()
 	var params SmartSyncParams
 	_ = r.Params(&params)
+	return o.syncSmartPublication(ctx, r, params, nil)
+}
+
+func (o *Orchestrator) syncSmartPublication(ctx context.Context, r *jobs.Run, params SmartSyncParams, adsOnly *bool) error {
 	o.smart.run.Lock()
 	defer o.smart.run.Unlock()
 
@@ -385,35 +391,45 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 		return err
 	}
 
+	normal, err := o.normalPublicationSelection()
+	if err != nil {
+		return err
+	}
 	var wants []smartWant
 	for i := range profiles {
 		p := &profiles[i]
 		smart.Normalize(p)
-		targets, err := o.SmartTargets(snap, p)
+		normalTargets, err := o.smartTargetsFor(snap, p, normal)
+		if err != nil {
+			return err
+		}
+		adsTargets, err := o.SmartTargets(snap, p)
 		if err != nil {
 			return err
 		}
 		rules := o.SmartRulesFor(p)
 		destIDs := csvSet(p.DestinationIDs)
-		for _, t := range targets {
-			w := smartWant{name: t.Name, country: t.Country, off: t.Off}
-			logged := false
-			for _, d := range dests {
-				if len(destIDs) > 0 && !destIDs[fmt.Sprint(d.ID)] {
+		for _, d := range dests {
+			if len(destIDs) > 0 && !destIDs[fmt.Sprint(d.ID)] {
+				continue
+			}
+			if _, ok := d.Destination.(SmartDestination); !ok {
+				continue
+			}
+			ads := d.Ads
+			if len(ads) == 0 {
+				ads = []bool{false}
+			}
+			for _, a := range ads {
+				if (adsOnly != nil && *adsOnly != a) || (a && managed[d.ID]) {
 					continue
 				}
-				if _, ok := d.Destination.(SmartDestination); !ok {
-					continue
+				targets := normalTargets
+				if a {
+					targets = adsTargets
 				}
-				ads := d.Ads
-				if len(ads) == 0 {
-					ads = []bool{false}
-				}
-				for _, a := range ads {
-					if a && managed[d.ID] {
-						continue
-					}
-					x := w
+				for _, t := range targets {
+					x := smartWant{name: t.Name, country: t.Country, off: t.Off}
 					x.key = smartKey{Profile: p.ID, Server: t.ServerID, Dest: d.ID, Ads: a}
 					x.name = AdsBaseName(t.Name, a, len(ads) > 1)
 					x.dest = d
@@ -425,11 +441,8 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 							x.off = err.Error()
 						} else {
 							x.json, x.outbounds = res.JSON, res.Outbounds
-							if !logged {
-								logged = true
-								for _, s := range res.Skipped {
-									r.Logf("warn", "%s: %s", t.Name, s)
-								}
+							for _, skipped := range res.Skipped {
+								r.Logf("warn", "%s: %s", t.Name, skipped)
 							}
 						}
 					}
@@ -459,7 +472,13 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 		if row == nil {
 			row = &models.SmartUpload{ProfileID: w.key.Profile, ServerID: w.key.Server, DestinationID: w.key.Dest, Ads: w.key.Ads}
 		}
-		did, err := o.pushSmart(ctx, r, w, row, params.Verify)
+		var did bool
+		var err error
+		if adsOnly != nil {
+			did, err = o.pushDerivedPublication(ctx, w, row)
+		} else {
+			did, err = o.pushSmart(ctx, r, w, row, params.Verify)
+		}
 		if did {
 			changed++
 		}
@@ -477,15 +496,25 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 
 	r.Step("remove smart configs no longer wanted")
 	for _, row := range have {
-		if row.Ads && managed[row.DestinationID] {
+		if (adsOnly != nil && *adsOnly != row.Ads) || (row.Ads && managed[row.DestinationID]) {
 			continue
 		}
 		d, ok := destByID[row.DestinationID]
 		if ok && row.Name != "" {
 			sd := d.Destination.(SmartDestination)
-			n, err := sd.FindByName(ctx, row.Name)
-			if err == nil && n.ID != 0 {
-				err = sd.DeleteNode(ctx, n.ID)
+			var err error
+			if adsOnly != nil {
+				panel, rows, record, readErr := readDerivedPublication(ctx, d, row, row.Ads)
+				err = readErr
+				if err == nil {
+					err = removeDerivedPublication(ctx, panel, rows, record)
+				}
+			} else {
+				n, findErr := sd.FindByName(ctx, row.Name)
+				err = findErr
+				if err == nil && n.ID != 0 {
+					err = sd.DeleteNode(ctx, n.ID)
+				}
 			}
 			if err != nil {
 				failed++
@@ -499,8 +528,8 @@ func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
 		o.DB.Delete(row)
 	}
 	r.Info("smart configs: %d wanted, %d pushed or changed, %d failed", len(wants), changed, failed)
-	if failed > 0 && changed == 0 && failed == len(wants) {
-		return fmt.Errorf("every smart config push failed")
+	if failed > 0 && (adsOnly != nil || (changed == 0 && failed == len(wants))) {
+		return fmt.Errorf("%d smart config operations failed", failed)
 	}
 	return nil
 }

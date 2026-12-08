@@ -254,6 +254,7 @@ func scheduleDeletes(ctx context.Context, o *orchestrator.Orchestrator) {
 		case <-ctx.Done():
 			return
 		case <-adsRetry.C:
+			o.RetryServerAdsOnly()
 			o.QueueAdsSync()
 		case <-t.C:
 			o.RunDueDeletes()
