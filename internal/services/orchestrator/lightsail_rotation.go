@@ -148,7 +148,8 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 				}
 			}
 			if err := o.changeLightsailIP(ctx, api, s, op, providers.LightsailAllocateIP, &rot.Candidate); err != nil {
-				if errors.Is(err, providers.ErrLightsailStaticIPQuota) && !rot.Suspended && rot.Original.Name == "" &&
+				// If AWS already reports another IP, let the operator reconnect to it.
+				if errors.Is(err, providers.ErrLightsailStaticIPQuota) && op.OriginalIP == s.IPv4 && !rot.Suspended && rot.Original.Name == "" &&
 					rot.Request == nil && rot.Candidate.ARN == "" {
 					r.Logf("warn", "Lightsail Static IP quota reached; restarting to get a new dynamic public IPv4 from AWS")
 					op.Lightsail, op.Attempts = nil, 0

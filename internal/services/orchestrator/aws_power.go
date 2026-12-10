@@ -24,19 +24,22 @@ import (
 type awsPowerParams struct {
 	Action      string `json:"action"`
 	UseStaticIP bool   `json:"use_static_ip,omitempty"`
+	Ref         string `json:"ref,omitempty"`
+	Identity    string `json:"identity,omitempty"`
 }
 
 type awsOperation struct {
-	JobID      uint
-	Action     string
-	Phase      string
-	OriginalIP string
-	Attempts   int
-	Seen       []string
-	Moved      []uint
-	Moving     uint
-	Lightsail  *lightsailRotation `json:",omitempty"`
-	Provision  *lightsailLaunch   `json:",omitempty"`
+	JobID             uint
+	Action            string
+	Phase             string
+	OriginalIP        string
+	Attempts          int
+	Seen              []string
+	Moved             []uint
+	Moving            uint
+	Lightsail         *lightsailRotation `json:",omitempty"`
+	Provision         *lightsailLaunch   `json:",omitempty"`
+	ReconnectFiltered bool               `json:",omitempty"`
 }
 
 func (o *Orchestrator) awsLock(id uint) func() {
@@ -66,6 +69,10 @@ func (o *Orchestrator) QueueAWSPower(s *models.Server, action, source string) (*
 	var pending models.Job
 	err := o.DB.Where("server_id = ? AND kind = ? AND status IN ?", s.ID, KindAWSPower, []string{models.JobQueued, models.JobRunning}).First(&pending).Error
 	if err == nil {
+		var params awsPowerParams
+		if json.Unmarshal([]byte(pending.Params), &params) == nil && params.Action == "reconnect" {
+			return nil, errors.New("اتصال دوباره از AWS در صف یا در حال بررسی است")
+		}
 		return &pending, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -140,6 +147,12 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 		if op.JobID == 0 {
 			op = awsOperation{JobID: r.Job.ID, Action: "attach", Phase: "bootstrap"}
 		}
+	case "reconnect":
+		if op.JobID != r.Job.ID {
+			if err := o.prepareLightsailReconnect(ctx, r, s, p, &op); err != nil {
+				return err
+			}
+		}
 	case "stop", "rotate", "traffic":
 		if op.JobID != r.Job.ID {
 			if op.Phase != "" && op.Phase != "complete" {
@@ -186,7 +199,7 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 	if op.Action == "stop" {
 		s.Status = models.ServerStopping
 	}
-	if op.Action == "start" || op.Action == "attach" {
+	if op.Action == "start" || op.Action == "attach" || op.Action == "reconnect" {
 		s.Status = models.ServerStarting
 	}
 	if err := o.checkpointAWS(o.DB, s, &op, "status", "last_error"); err != nil {
@@ -355,6 +368,9 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 				return err
 			}
 			s.Status, s.LastError = models.ServerActive, ""
+			if op.ReconnectFiltered {
+				s.Status = models.ServerFiltered
+			}
 			op.Phase = "complete"
 			if err := o.checkpointAWS(o.DB, s, &op, "status", "last_error", "uploaded_ip"); err != nil {
 				return err

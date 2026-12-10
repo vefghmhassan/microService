@@ -19,6 +19,7 @@ import { ServerActions } from '../components/ServerActions'
 import { AWSReplaceSSHModal } from '../components/AWSSSHFields'
 import { AWSRenameControl } from '../components/AWSRenameControl'
 import { LightsailNetworkTab } from '../components/LightsailNetwork'
+import { LightsailReconnectModal } from '../components/LightsailReconnectModal'
 import { ProbeTable } from '../components/ProbeTable'
 import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
 import { CheckBadge, IPAge } from '../components/ServerCard'
@@ -37,10 +38,15 @@ export function ServerDetail() {
   const { data: s, isLoading } = useServer(id)
   const [tab, setTab] = useState('usage')
   const [replaceSSHOpen, setReplaceSSHOpen] = useState(false)
+  const [reconnectID, setReconnectID] = useState<number>()
 
   if (isLoading || !s) return <Skeleton active />
   const installed = s.xui_port > 0
   const aws = isAWSServer(s)
+  const canReconnect = s.provider_account?.type === 'aws_lightsail' && s.provider_account.enabled &&
+    installed && !s.aws_setup && ['active', 'filtered', 'stopped', 'aws_recovery', 'error'].includes(s.status)
+  const quotaReached = s.provider_account?.type === 'aws_lightsail' && s.last_error?.includes('Lightsail Static IP quota reached')
+  const reconnectButton = <Button onClick={() => setReconnectID(id)}>اتصال دوباره از AWS</Button>
 
   return (
     <>
@@ -52,11 +58,17 @@ export function ServerDetail() {
           {aws && s.provider_account?.enabled !== false && ['active', 'filtered', 'aws_recovery', 'error'].includes(s.status) && (
             <Button onClick={() => setReplaceSSHOpen(true)}>جایگزینی کلید SSH</Button>
           )}
+          {canReconnect && !quotaReached && reconnectButton}
           <ServerActions server={s} onJob={(j) => openJob(j.id)} />
         </Space>}
       />
       {aws && <AWSReplaceSSHModal key={id} server={s} open={replaceSSHOpen} onClose={() => setReplaceSSHOpen(false)} />}
-      {s.last_error && ['error', 'aws_recovery'].includes(s.status) && <Alert type="error" showIcon title="خطای آخرین عملیات" description={s.last_error} style={{ marginBottom: 16 }} />}
+      {reconnectID === id && <LightsailReconnectModal key={id} server={s}
+        onClose={() => setReconnectID(undefined)} onJob={(j) => openJob(j.id)} />}
+      {quotaReached ? <Alert type="warning" showIcon title="سهمیهٔ Static IP در Lightsail پر شده است"
+        description="برای بررسی اتصال با IP فعلی، نمونه را از AWS انتخاب کنید." action={canReconnect ? reconnectButton : undefined}
+        style={{ marginBottom: 16 }} />
+        : s.last_error && ['error', 'aws_recovery'].includes(s.status) && <Alert type="error" showIcon title="خطای آخرین عملیات" description={s.last_error} style={{ marginBottom: 16 }} />}
       <Tabs
         activeKey={tab}
         onChange={setTab}

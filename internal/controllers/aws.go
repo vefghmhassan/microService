@@ -105,6 +105,7 @@ func (a *App) ProviderInstances(c *fiber.Ctx) error {
 	}
 	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
 	defer cancel()
+	c.Set(fiber.HeaderCacheControl, "no-store")
 	list, err := life.Existing(ctx, c.Query("region"))
 	if err != nil {
 		return errJSON(c, fiber.StatusBadGateway, err.Error())
@@ -230,4 +231,26 @@ func (a *App) AWSPower(action string) fiber.Handler {
 		}
 		return c.Status(fiber.StatusAccepted).JSON(j)
 	}
+}
+
+func (a *App) ReconnectLightsail(c *fiber.Ctx) error {
+	id, err := idParam(c)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Ref      string `json:"ref"`
+		Identity string `json:"identity"`
+	}
+	if err := c.BodyParser(&in); err != nil || len(in.Ref) > 300 || strings.TrimSpace(in.Identity) == "" || len(in.Identity) > 512 {
+		return errJSON(c, fiber.StatusBadRequest, "نمونهٔ معتبر Lightsail را انتخاب کنید")
+	}
+	job, err := a.Orch.QueueLightsailReconnect(id, in.Ref, in.Identity, source(c))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errJSON(c, fiber.StatusNotFound, "سرور پیدا نشد")
+	}
+	if err != nil {
+		return errJSON(c, fiber.StatusConflict, err.Error())
+	}
+	return c.Status(fiber.StatusAccepted).JSON(job)
 }
