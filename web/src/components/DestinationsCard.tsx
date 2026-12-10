@@ -27,7 +27,9 @@ export function DestinationsCard({ extra }: { extra?: React.ReactNode }) {
     success: 'ذخیره شد', invalidate: [destinationsKey], onSuccess: () => setEditing(null),
   })
   const toggle = useAction((d: Destination) => put(`/destinations/${d.id}`, { enabled: !d.enabled }), { invalidate: [destinationsKey] })
-  const remove = useAction((id: number) => del(`/destinations/${id}`), { success: 'حذف شد', invalidate: [destinationsKey] })
+  const remove = useAction((d: Destination) => del(`/destinations/${d.id}${d.enabled ? '' : '?offline=true'}`), {
+    success: 'حذف شد', invalidate: [destinationsKey, ['ads-servers']],
+  })
   const test = useAction((id: number) => post(`/destinations/${id}/test`), { success: 'اتصال برقرار است' })
   const open = (d: Editing) => {
     setEditing(d)
@@ -53,7 +55,9 @@ export function DestinationsCard({ extra }: { extra?: React.ReactNode }) {
               <Flex gap={4}>
                 <Tooltip title="تست ورود"><Button size="small" icon={<LinkOutlined />} loading={test.isPending && test.variables === d.id} onClick={() => test.mutate(d.id)} /></Tooltip>
                 <Button size="small" icon={<EditOutlined />} onClick={() => open(d)} />
-                <ConfirmButton size="small" danger icon={<DeleteOutlined />} confirm="این پنل مقصد حذف شود؟ کانفیگ‌های داخل خود پنل دست نمی‌خورند." onConfirm={() => remove.mutate(d.id)} />
+                <ConfirmButton size="small" danger icon={<DeleteOutlined />} title="حذف پنل مقصد"
+                  confirm={d.enabled ? `«${d.name}» از فهرست مقصدها حذف شود؟` : `«${d.name}» و وضعیت مدیریت تبلیغات آن بدون اتصال به پنل مقصد حذف شوند؟`}
+                  onConfirm={() => remove.mutate(d)} />
               </Flex>
             ),
           },

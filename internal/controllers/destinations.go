@@ -42,6 +42,7 @@ func (a *App) CreateDestination(c *fiber.Ctx) error {
 }
 
 func (a *App) UpdateDestination(c *fiber.Ctx) error {
+	defer a.Orch.LockPublication()()
 	d, err := a.destination(c)
 	if err != nil {
 		return err
@@ -50,18 +51,28 @@ func (a *App) UpdateDestination(c *fiber.Ctx) error {
 }
 
 func (a *App) DeleteDestination(c *fiber.Ctx) error {
+	defer a.Orch.LockPublication()()
 	d, err := a.destination(c)
 	if err != nil {
 		return err
+	}
+	offline := c.Query("offline") == "true"
+	if offline && d.Enabled {
+		return errJSON(c, fiber.StatusConflict, "برای حذف بدون اتصال، ابتدا پنل مقصد را غیرفعال کنید")
 	}
 	var state models.AdsDestinationSync
 	if err := a.DB.First(&state, d.ID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	if state.Claimed {
+	if state.Claimed && !offline {
 		return errJSON(c, fiber.StatusConflict, "ابتدا پنل مقصد را غیرفعال کنید تا مدیریت ادز آزاد شود")
 	}
-	if err := a.DB.Delete(d).Error; err != nil {
+	if err := a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.AdsDestinationSync{}, d.ID).Error; err != nil {
+			return err
+		}
+		return tx.Delete(d).Error
+	}); err != nil {
 		return err
 	}
 	a.Orch.QueueAdsSync()
