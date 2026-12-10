@@ -173,7 +173,9 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 		return errors.New("unknown AWS power action")
 	}
 	if op.Lightsail != nil {
-		return o.rotateLightsailIP(ctx, r, s, &op)
+		if err := o.rotateLightsailIP(ctx, r, s, &op); err != nil || op.Lightsail != nil {
+			return err
+		}
 	}
 	limit := max(1, o.Settings.Int(settings.RotateMaxAttempts))
 	if op.Phase == "exhausted" && p.Action == "resume" {
@@ -287,14 +289,17 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			}
 		case "verify":
 			r.Step("verify AWS public IPv4 and 3x-ui")
-			inst, err := inspectAWS(ctx, life, s)
+			inst, err := inspectRunningAWS(ctx, life, s)
 			if err != nil {
 				return err
 			}
-			if inst.Status != "running" || net.ParseIP(inst.IPv4).To4() == nil {
-				return errors.New("AWS has not assigned a public IPv4")
+			r.Info("AWS reports public IPv4 %s for the running instance", inst.IPv4)
+			lightsailManualStart := op.Action == "start" && s.IsLightsail()
+			if lightsailManualStart {
+				if err := o.saveLightsailIPv4(r, s, inst.IPv4); err != nil {
+					return err
+				}
 			}
-			lightsailManualStart := op.Action == "start" && s.ProviderAccount.Type == "aws_lightsail" && (inst.StaticIPv4 || s.ProviderAccount.LightsailStaticIPRotation)
 			badIP := !lightsailManualStart && (inst.IPv4 == op.OriginalIP || slices.Contains(op.Seen, inst.IPv4))
 			var key string
 			var counts []xui.Inbound
@@ -314,13 +319,10 @@ func (o *Orchestrator) awsPower(ctx context.Context, r *jobs.Run) (jobErr error)
 			}
 			if badIP {
 				if lightsailManualStart {
-					if s.IPv4 != inst.IPv4 {
-						s.IPv4, s.IPSince = inst.IPv4, timeNow()
-					}
 					s.SSHHostKey = key
 					s.Status, s.LastError = models.ServerFiltered, fmt.Sprintf("Lightsail IPv4 %s is filtered", inst.IPv4)
 					op.Phase = "complete"
-					if err := o.checkpointAWS(o.DB, s, &op, "ipv4", "ip_since", "ssh_host_key", "status", "last_error"); err != nil {
+					if err := o.checkpointAWS(o.DB, s, &op, "ssh_host_key", "status", "last_error"); err != nil {
 						return err
 					}
 					r.Logf("warn", "%s", s.LastError)
@@ -432,6 +434,39 @@ func inspectAWS(ctx context.Context, life providers.AWSLifecycle, s *models.Serv
 		return i, errors.New(i.Issue)
 	}
 	return i, nil
+}
+
+func inspectRunningAWS(ctx context.Context, life providers.AWSLifecycle, s *models.Server) (providers.AWSInstance, error) {
+	inst, err := inspectAWS(ctx, life, s)
+	if err != nil {
+		return inst, err
+	}
+	if inst.Status != "running" || net.ParseIP(inst.IPv4).To4() == nil {
+		return inst, fmt.Errorf("AWS instance is %s or has no public IPv4", inst.Status)
+	}
+	return inst, nil
+}
+
+// Store the provider's address before opening SSH. Published configs still use
+// UploadedIP until their move has succeeded.
+func (o *Orchestrator) saveLightsailIPv4(r *jobs.Run, s *models.Server, ip string) error {
+	old := s.IPv4
+	if old == ip {
+		return nil
+	}
+	s.IPv4, s.IPSince = ip, timeNow()
+	if old != "" {
+		s.RotateCount++
+	}
+	if err := o.DB.Model(s).Select("ipv4", "ip_since", "rotate_count").Updates(s).Error; err != nil {
+		return err
+	}
+	if old != "" {
+		o.poolRetire(s, old, "", false, false, false, "Lightsail public IPv4 changed")
+	}
+	o.poolUse(s)
+	r.PublishServer(s)
+	return nil
 }
 
 func (o *Orchestrator) awaitAWS(ctx context.Context, life providers.AWSLifecycle, s *models.Server, start bool) error {

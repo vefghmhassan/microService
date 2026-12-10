@@ -220,7 +220,7 @@ func TestLightsailStaticIPRechecksAttachmentBeforePublication(t *testing.T) {
 
 func TestLightsailStaticIPQuotaFailureLeavesCurrentAddressServing(t *testing.T) {
 	o, m, dest, s := setupLightsailIPs(t, true, true)
-	m.failAllocate = fmt.Errorf("%w: quota reached", providers.ErrLightsailIPRejected)
+	m.failAllocate = errors.Join(providers.ErrLightsailIPRejected, providers.ErrLightsailStaticIPQuota)
 	runLightsailJob(t, o, s, "rotate", "auto", models.JobFailed)
 	if s.Status != models.ServerActive || s.IPv4 != "198.51.100.10" || m.ips["old"].AttachedTo != "first" ||
 		len(dest.active) != 0 || !slices.Equal(m.changes, []providers.LightsailIPAction{providers.LightsailAllocateIP}) {
@@ -228,6 +228,18 @@ func TestLightsailStaticIPQuotaFailureLeavesCurrentAddressServing(t *testing.T) 
 	}
 	if _, err := o.QueueAWSPower(s, "rotate", "auto"); err == nil {
 		t.Fatal("automatic rotation was immediately retried after the AWS rejection")
+	}
+}
+
+func TestLightsailStaticIPQuotaFallsBackToDynamicPublicAddress(t *testing.T) {
+	o, m, dest, s := setupLightsailIPs(t, false, false)
+	m.failAllocate = errors.Join(providers.ErrLightsailIPRejected, providers.ErrLightsailStaticIPQuota)
+	m.next = []string{"198.51.100.27"}
+	runLightsailJob(t, o, s, "rotate", "panel", models.JobDone)
+	if !slices.Equal(m.changes, []providers.LightsailIPAction{providers.LightsailAllocateIP}) ||
+		!slices.Equal(m.operations, []string{"stop", "start"}) || s.IPv4 != "198.51.100.27" ||
+		s.UploadedIP != s.IPv4 || s.RotateCount != 1 || len(dest.replaced) != 1 {
+		t.Fatalf("dynamic fallback did not publish the AWS address: %v / %v / %s / %s", m.changes, m.operations, s.IPv4, s.UploadedIP)
 	}
 }
 
@@ -314,5 +326,54 @@ func TestLightsailStaticIPManualStartAcceptsTheSameAddress(t *testing.T) {
 	runLightsailJob(t, o, s, "start", "panel", models.JobDone)
 	if !slices.Equal(m.operations, []string{"stop", "start"}) || len(m.changes) != 0 || s.Status != models.ServerActive || s.RotateCount != 0 {
 		t.Fatalf("manual start attempted an IP change: %v %v", m.operations, m.changes)
+	}
+}
+
+func TestLightsailStartSavesAWSAddressBeforeSSHVerification(t *testing.T) {
+	o, m, _, s := setupLightsailIPs(t, false, false)
+	runLightsailJob(t, o, s, "stop", "panel", models.JobDone)
+	m.next = []string{"198.51.100.27"}
+	connect := o.Connect
+	o.Connect = func(_ context.Context, server *models.Server) (Remote, string, error) {
+		if server.IPv4 != "198.51.100.27" {
+			t.Errorf("SSH used %s instead of the current Lightsail address", server.IPv4)
+		}
+		return nil, "", errors.New("SSH unavailable")
+	}
+	runLightsailJob(t, o, s, "start", "panel", models.JobFailed)
+	if s.IPv4 != "198.51.100.27" || s.RotateCount != 1 || s.UploadedIP != "198.51.100.10" {
+		t.Fatalf("unverified start changed the wrong address fields: %s / %s / %d", s.IPv4, s.UploadedIP, s.RotateCount)
+	}
+	o.Connect = connect
+	runLightsailJob(t, o, s, "resume", "panel", models.JobDone)
+	if !slices.Equal(m.operations, []string{"stop", "start"}) || len(m.changes) != 0 || s.UploadedIP != s.IPv4 || s.RotateCount != 1 {
+		t.Fatalf("resume replayed the start or lost the public address: %v / %s / %s / %d", m.operations, s.IPv4, s.UploadedIP, s.RotateCount)
+	}
+}
+
+func TestLightsailSyncUsesAddressChangedOutsideMicroServer(t *testing.T) {
+	o, m, _, s := setupLightsailIPs(t, false, false)
+	inst := m.instances[s.ProviderRef]
+	inst.IPv4 = "198.51.100.27"
+	m.instances[s.ProviderRef] = inst
+	connect := o.Connect
+	o.Connect = func(ctx context.Context, server *models.Server) (Remote, string, error) {
+		if server.IPv4 != inst.IPv4 {
+			return nil, "", fmt.Errorf("SSH got stale IPv4 %s", server.IPv4)
+		}
+		return connect(ctx, server)
+	}
+	job, err := o.Engine.Enqueue(KindSync, &s.ID, struct{}{}, "panel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitJob(t, o, job.ID); result.Status != models.JobDone {
+		t.Fatalf("sync failed: %s", result.Error)
+	}
+	if err := o.DB.First(s, s.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if s.IPv4 != inst.IPv4 || s.UploadedIP != inst.IPv4 || len(m.operations) != 0 {
+		t.Fatalf("sync did not adopt the current AWS address: %s / %s / %v", s.IPv4, s.UploadedIP, m.operations)
 	}
 }

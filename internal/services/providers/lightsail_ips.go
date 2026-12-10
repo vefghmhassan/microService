@@ -30,6 +30,7 @@ const (
 )
 
 var ErrLightsailIPRejected = errors.New("Lightsail rejected the Static IP operation")
+var ErrLightsailStaticIPQuota = errors.New("Lightsail Static IP quota reached")
 
 type LightsailStaticIPs interface {
 	AttachedStaticIP(ctx context.Context, ref, identity string) (LightsailStaticIP, error)
@@ -241,7 +242,9 @@ func (p *awsProvider) StaticIPOperation(ctx context.Context, ref, identity, oper
 func lightsailIPOperationResult(op lightsailtypes.Operation) (bool, error) {
 	switch op.Status {
 	case lightsailtypes.OperationStatusFailed:
-		return false, fmt.Errorf("%w: %s %s", ErrLightsailIPRejected, aws.ToString(op.ErrorCode), aws.ToString(op.ErrorDetails))
+		details := aws.ToString(op.ErrorDetails)
+		err := fmt.Errorf("%w: %s %s", ErrLightsailIPRejected, aws.ToString(op.ErrorCode), details)
+		return false, lightsailIPQuotaError(err, details)
 	case lightsailtypes.OperationStatusCompleted, lightsailtypes.OperationStatusSucceeded:
 		return true, nil
 	default:
@@ -254,8 +257,15 @@ func lightsailIPWriteError(err error) error {
 	if errors.As(err, &response) {
 		status := response.HTTPStatusCode()
 		if status >= 400 && status < 500 && status != 408 && status != 409 {
-			return fmt.Errorf("%w: %w", ErrLightsailIPRejected, err)
+			return lightsailIPQuotaError(fmt.Errorf("%w: %w", ErrLightsailIPRejected, err), err.Error())
 		}
+	}
+	return err
+}
+
+func lightsailIPQuotaError(err error, details string) error {
+	if strings.Contains(strings.ToLower(details), "maximum number of static ips") {
+		return fmt.Errorf("%w: %w", ErrLightsailStaticIPQuota, err)
 	}
 	return err
 }

@@ -927,6 +927,22 @@ func (o *Orchestrator) sync(ctx context.Context, r *jobs.Run) error {
 		return errors.New("3x-ui is not installed on this server")
 	}
 	r.Step("sync template")
+	if s.IsLightsail() {
+		life, err := o.awsClient(s.ProviderAccount)
+		if err != nil {
+			return err
+		}
+		inst, err := inspectRunningAWS(ctx, life, s)
+		if err != nil {
+			return err
+		}
+		if inst.IPv4 != s.IPv4 {
+			r.Info("Lightsail public IPv4 changed from %s to %s", s.IPv4, inst.IPv4)
+			if err := o.saveLightsailIPv4(r, s, inst.IPv4); err != nil {
+				return err
+			}
+		}
+	}
 	remote, _, err := o.Connect(ctx, s)
 	if err != nil {
 		return fmt.Errorf("ssh: %w", err)

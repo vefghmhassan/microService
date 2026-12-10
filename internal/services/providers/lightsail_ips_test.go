@@ -14,7 +14,30 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	lightsailtypes "github.com/aws/aws-sdk-go-v2/service/lightsail/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
+
+func TestLightsailStaticIPQuotaClassification(t *testing.T) {
+	const details = "You have reached the maximum number of static IPs for your account."
+	responseError := func(message string) error {
+		return &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      errors.New(message),
+		}
+	}
+	_, operationErr := lightsailIPOperationResult(lightsailtypes.Operation{
+		Status: lightsailtypes.OperationStatusFailed, ErrorDetails: aws.String(details),
+	})
+	for _, err := range []error{lightsailIPWriteError(responseError(details)), operationErr} {
+		if !errors.Is(err, ErrLightsailStaticIPQuota) || !errors.Is(err, ErrLightsailIPRejected) {
+			t.Fatalf("expected a definite quota rejection, got %v", err)
+		}
+	}
+	if err := lightsailIPWriteError(responseError("Invalid Static IP name")); errors.Is(err, ErrLightsailStaticIPQuota) {
+		t.Fatalf("unrelated rejection classified as quota: %v", err)
+	}
+}
 
 func TestLightsailStaticIPAPIUsesIdentityAndRegion(t *testing.T) {
 	const identity = "arn:aws:lightsail:eu-west-2:123456789012:Instance/id"

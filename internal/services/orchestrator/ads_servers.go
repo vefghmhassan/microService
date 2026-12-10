@@ -334,6 +334,19 @@ func (o *Orchestrator) adsConfigs(ctx context.Context, snap *Snapshot, d models.
 		if len(uploadIDs(us)) == 0 {
 			continue
 		}
+		if s.IsLightsail() {
+			life, err := o.awsClient(s.ProviderAccount)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Name, err)
+			}
+			inst, err := inspectRunningAWS(ctx, life, s)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Name, err)
+			}
+			if inst.IPv4 != s.IPv4 {
+				return nil, fmt.Errorf("%s: Lightsail reports IPv4 %s instead of %s; sync this server before publishing ads", s.Name, inst.IPv4, s.IPv4)
+			}
+		}
 		links, _, err := o.buildUploadEntries(ctx, us, s)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.Name, err)
