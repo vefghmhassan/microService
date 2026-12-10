@@ -84,7 +84,7 @@ func (o *Orchestrator) OnJobFinish(j *models.Job) {
 // fold into it. verify reads every node back from the panel even when its
 // config did not change (to undo IP-based edits done to it there).
 func (o *Orchestrator) QueueSmartSync(verify bool) {
-	if o == nil || o.Engine == nil {
+	if o == nil || o.Engine == nil || o.SyncJobsPaused() {
 		return
 	}
 	var n int64
@@ -112,7 +112,7 @@ func (o *Orchestrator) QueueSmartSync(verify bool) {
 		if queued > 0 {
 			return
 		}
-		if _, err := o.Engine.Enqueue(KindSmartSync, nil, SmartSyncParams{Verify: v}, "auto"); err != nil {
+		if _, err := o.Engine.Enqueue(KindSmartSync, nil, SmartSyncParams{Verify: v}, "auto"); err != nil && !errors.Is(err, jobs.ErrPaused) {
 			o.notify("smart sync: %v", err)
 		}
 	})
@@ -367,7 +367,9 @@ func hashOf(parts ...string) string {
 }
 
 func (o *Orchestrator) smartSync(ctx context.Context, r *jobs.Run) error {
-	o.publicationMu.Lock()
+	if err := o.publicationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer o.publicationMu.Unlock()
 	var params SmartSyncParams
 	_ = r.Params(&params)

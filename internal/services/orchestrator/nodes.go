@@ -422,10 +422,10 @@ type nodeState struct {
 // QueueNodeSync schedules a node sync after SmartDelay when a location
 // uses node mode or a balancer config is still in vpn-pannel.
 func (o *Orchestrator) QueueNodeSync() {
-	o.QueueAdsSync()
-	if o == nil || o.Engine == nil {
+	if o == nil || o.Engine == nil || o.SyncJobsPaused() {
 		return
 	}
+	o.QueueAdsSync()
 	var n int64
 	o.DB.Model(&models.Location{}).Where("node_mode = ?", true).Count(&n)
 	if n == 0 {
@@ -452,7 +452,7 @@ func (o *Orchestrator) QueueNodeSync() {
 		if queued > 0 {
 			return
 		}
-		if _, err := o.Engine.Enqueue(KindNodeSync, nil, struct{}{}, "auto"); err != nil {
+		if _, err := o.Engine.Enqueue(KindNodeSync, nil, struct{}{}, "auto"); err != nil && !errors.Is(err, jobs.ErrPaused) {
 			o.notify("node sync: %v", err)
 		}
 	})
@@ -669,7 +669,9 @@ func (o *Orchestrator) nodeBalancerFor(snap *Snapshot, g nodeGroup, selected map
 // nodeSync is the node_sync job: the balancer configs of nodeGroups in
 // every vpn-pannel, rebuilt from the nodes that work right now.
 func (o *Orchestrator) nodeSync(ctx context.Context, r *jobs.Run) error {
-	o.publicationMu.Lock()
+	if err := o.publicationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer o.publicationMu.Unlock()
 	return o.syncNodePublication(ctx, r, nil)
 }

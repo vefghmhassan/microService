@@ -87,7 +87,7 @@ func (o *Orchestrator) managedAdsDestinations() (map[uint]bool, error) {
 }
 
 func (o *Orchestrator) QueueAdsSync() {
-	if o == nil || o.Engine == nil {
+	if o == nil || o.Engine == nil || o.SyncJobsPaused() {
 		return
 	}
 	o.adsQueue.Lock()
@@ -97,10 +97,10 @@ func (o *Orchestrator) QueueAdsSync() {
 		return
 	}
 	var queued int64
-	if err := o.DB.Model(&models.Job{}).Where("kind = ? AND status = ?", KindAdsSync, models.JobQueued).Count(&queued).Error; err != nil || queued != 0 {
+	if err := o.DB.Model(&models.Job{}).Where("kind = ? AND status IN ?", KindAdsSync, []string{models.JobQueued, models.JobRunning}).Count(&queued).Error; err != nil || queued != 0 {
 		return
 	}
-	if _, err := o.Engine.Enqueue(KindAdsSync, nil, nil, "auto"); err != nil {
+	if _, err := o.Engine.Enqueue(KindAdsSync, nil, nil, "auto"); err != nil && !errors.Is(err, jobs.ErrPaused) {
 		o.notify("ads sync: %v", err)
 	}
 }
@@ -141,7 +141,9 @@ func (o *Orchestrator) PreviewAds(ctx context.Context, policy models.AdsServerPo
 }
 
 func (o *Orchestrator) syncAds(ctx context.Context, r *jobs.Run) error {
-	o.publicationMu.Lock()
+	if err := o.publicationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer o.publicationMu.Unlock()
 	return o.syncAdsLocked(ctx, r)
 }

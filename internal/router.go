@@ -179,6 +179,8 @@ func Register(app *fiber.App, a *controllers.App, web fs.FS) {
 	p.Post("/template/sync", a.EnqueueGlobal(orchestrator.KindSyncAll))
 
 	p.Get("/jobs", a.ListJobs)
+	p.Get("/jobs/sync-control", a.GetSyncJobControl)
+	p.Put("/jobs/sync-control", a.PutSyncJobControl)
 	p.Get("/jobs/:id", a.GetJob)
 	p.Post("/jobs/:id/cancel", a.CancelJob)
 

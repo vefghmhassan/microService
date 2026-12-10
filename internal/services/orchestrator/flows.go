@@ -599,7 +599,9 @@ func (o *Orchestrator) fallbackToNextLocation(r *jobs.Run, s *models.Server) boo
 // by hand) gets the links uploaded fresh. It fails only when no panel could
 // be updated. A hostname that stays the same needs no move: DNS did it.
 func (o *Orchestrator) moveDestination(ctx context.Context, r *jobs.Run, s *models.Server, oldIP string) error {
-	o.publicationMu.Lock()
+	if err := o.publicationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer o.publicationMu.Unlock()
 	if s.AdsOnly {
 		return o.refreshAdsOnlyDirect(ctx, s, oldIP, true, nil)
@@ -1003,6 +1005,9 @@ func (o *Orchestrator) syncAll(ctx context.Context, r *jobs.Run) error {
 		return err
 	}
 	for i := range servers {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		id := servers[i].ID
 		if _, err := o.Engine.Enqueue(KindSync, &id, struct{}{}, r.Job.Source); err != nil {
 			return err
@@ -1259,7 +1264,9 @@ func splitIDs(v string) map[uint]bool {
 // wanted goes up again. A server whose uploaded set is unknown (uploaded
 // before this was tracked) is left alone.
 func (o *Orchestrator) reconcileUploads(ctx context.Context, r *jobs.Run, s *models.Server) error {
-	o.publicationMu.Lock()
+	if err := o.publicationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer o.publicationMu.Unlock()
 	if s.AdsOnly {
 		return o.refreshAdsOnlyDirect(ctx, s, s.UploadedIP, true, nil)

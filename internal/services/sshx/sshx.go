@@ -199,8 +199,8 @@ func (c *Client) Close() error { return c.c.Close() }
 
 // DialContext opens a TCP connection from the server's side, so services bound
 // to the server's localhost (the 3x-ui panel) are reachable through the tunnel.
-func (c *Client) DialContext(_ context.Context, network, addr string) (net.Conn, error) {
-	return c.c.Dial(network, addr)
+func (c *Client) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return c.c.DialContext(ctx, network, addr)
 }
 
 // Run executes cmd, streaming each output line to logLine, and returns the

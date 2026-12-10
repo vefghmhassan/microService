@@ -380,6 +380,8 @@ func errorHandler(c *fiber.Ctx, err error) error {
 	var fe *fiber.Error
 	if errors.As(err, &fe) {
 		code = fe.Code
+	} else if errors.Is(err, jobs.ErrPaused) {
+		code = fiber.StatusConflict
 	}
 	if code >= 500 {
 		log.Printf("%s %s: %v", c.Method(), c.Path(), err)

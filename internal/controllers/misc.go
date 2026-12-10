@@ -201,6 +201,23 @@ func (a *App) CancelJob(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
+func (a *App) GetSyncJobControl(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"paused": a.Orch.SyncJobsPaused()})
+}
+
+func (a *App) PutSyncJobControl(c *fiber.Ctx) error {
+	var in struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := c.BodyParser(&in); err != nil || in.Paused == nil {
+		return errJSON(c, fiber.StatusBadRequest, "paused is required")
+	}
+	if err := a.Orch.SetSyncJobsPaused(*in.Paused); err != nil {
+		return err
+	}
+	return a.GetSyncJobControl(c)
+}
+
 func (a *App) EnqueueGlobal(kind string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		j, err := a.Engine.Enqueue(kind, nil, struct{}{}, source(c))
@@ -256,6 +273,7 @@ func (a *App) PutSettings(c *fiber.Ctx) error {
 	if err := c.BodyParser(&in); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, "invalid body")
 	}
+	delete(in, settings.SyncJobsPaused)
 	wasAutoUpload := a.Settings.Bool(settings.VPNPanelAuto)
 	if err := a.Settings.Set(in); err != nil {
 		return err

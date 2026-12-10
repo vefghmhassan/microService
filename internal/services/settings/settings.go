@@ -95,6 +95,7 @@ const (
 	BackupLastAt   = "backup.last_at"
 	// Days of jobs and checks kept (0 = forever).
 	HistoryKeepDays = "history.keep_days"
+	SyncJobsPaused  = "jobs.sync_paused"
 	// The server that runs the master 3x-ui panel nodes are registered on
 	// (0 = none), and the name of the client every node inbound carries.
 	NodeMasterID = "node.master_server_id"
@@ -183,6 +184,7 @@ var Defaults = map[string]string{
 	BackupLastAt: "",
 	// Older jobs, job logs, checks and probes are deleted.
 	HistoryKeepDays: "14",
+	SyncJobsPaused:  "false",
 	NodeMasterID:    "0",
 	NodeClient:      "ms-auto",
 	NodeSubID:       "",
