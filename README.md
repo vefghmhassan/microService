@@ -44,7 +44,7 @@ Under **سرور جدید**, choose **دستی (یک لوکیشن)**, select the
 
 On the Servers page, open **افزودن سرور با SSH**. Enter the public IPv4 address, SSH port, and username for an Ubuntu or Debian server. Compare the SSH host fingerprint with the one from your server console. Authenticate as root or as a user with passwordless sudo. Use the SSH password, paste a PEM or OpenSSH private key, or select the key file. A private key with a passphrase uses the passphrase field.
 
-Use HTTPS when connecting to microServer from another machine. For TLS terminated at a reverse proxy, set `CONNECTION_PROBE_TRUSTED_PROXIES` to the immediate trusted proxy and configure it to set `X-Forwarded-Proto`. The app encrypts saved SSH credentials and uses them for subsequent management.
+The SSH attachment form works over HTTP and HTTPS. HTTPS encrypts SSH credentials between the browser and microServer. The app encrypts saved credentials for subsequent management.
 
 **اتصال و نصب تازه** permanently removes any existing standard systemd/SQLite 3x-ui installation and its data before installing a fresh panel. An attachment uses the normal templates, monitoring, links, and publishing settings. Open the server detail to continue a failed setup or change SSH credentials. **حذف از مدیریت** removes the saved credentials and managed publications while leaving the machine and its 3x-ui service in place.
 

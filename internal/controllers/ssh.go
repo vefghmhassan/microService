@@ -3,7 +3,6 @@ package controllers
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -68,26 +67,6 @@ func (login sshLogin) apply(s *models.Server) error {
 	return nil
 }
 
-func (a *App) sshCredentialTransport(c *fiber.Ctx) error {
-	c.Set(fiber.HeaderCacheControl, "no-store")
-	_, secure := a.probeSource(c)
-	if secure {
-		return nil
-	}
-	// Local development can use plain HTTP on an actual loopback address.
-	// An untrusted forwarding header never confers HTTPS or local access.
-	host := c.Get(fiber.HeaderHost)
-	if parsed, _, err := net.SplitHostPort(host); err == nil {
-		host = parsed
-	}
-	addr, _ := netip.ParseAddr(strings.Trim(host, "[]"))
-	if c.Context().RemoteIP().IsLoopback() && (addr.IsLoopback() || strings.EqualFold(host, "localhost")) &&
-		c.Get("X-Forwarded-For") == "" && c.Get("X-Forwarded-Proto") == "" && c.Get("Forwarded") == "" {
-		return nil
-	}
-	return fiber.NewError(fiber.StatusForbidden, "برای دریافت اطلاعات ورود SSH از HTTPS استفاده کنید")
-}
-
 func (a *App) ProbeSSH(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	var t sshTarget
@@ -107,9 +86,7 @@ func (a *App) ProbeSSH(c *fiber.Ctx) error {
 }
 
 func (a *App) AttachSSH(c *fiber.Ctx) error {
-	if err := a.sshCredentialTransport(c); err != nil {
-		return err
-	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
 	var in struct {
 		sshTarget
 		sshLogin
@@ -144,9 +121,7 @@ func (a *App) AttachSSH(c *fiber.Ctx) error {
 }
 
 func (a *App) UpdateAttachedSSH(c *fiber.Ctx) error {
-	if err := a.sshCredentialTransport(c); err != nil {
-		return err
-	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
 	s, err := a.server(c)
 	if err != nil {
 		return err
