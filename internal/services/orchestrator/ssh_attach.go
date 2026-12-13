@@ -26,6 +26,7 @@ var (
 	ErrSSHAlreadyAttached   = errors.New("سروری با این IP قبلاً در پنل ثبت شده است")
 	ErrSSHSetupState        = errors.New("سرور در وضعیت مناسب برای این عملیات نیست")
 	ErrSSHProviderOperation = errors.New("این عملیات به حساب ارائه‌دهنده نیاز دارد")
+	errSSHRootRequired      = errors.New("برای نصب، کاربر root یا sudo بدون گذرواژه لازم است")
 )
 
 func connectAttachedSSH(ctx context.Context, s *models.Server) (Remote, string, error) {
@@ -58,7 +59,7 @@ func (o *Orchestrator) validateAttachedSSH(ctx context.Context, s *models.Server
 	defer remote.Close()
 	out, err := remote.Run(ctx, "id -u", nil)
 	if err != nil || strings.TrimSpace(out) != "0" {
-		return errors.New("برای نصب، کاربر root یا sudo بدون گذرواژه لازم است")
+		return errSSHRootRequired
 	}
 	if inspect {
 		if err := inspectSSHInstallation(ctx, remote); err != nil {

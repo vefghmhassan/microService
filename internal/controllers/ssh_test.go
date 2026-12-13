@@ -26,7 +26,7 @@ func (sshHTTPRemote) Run(_ context.Context, cmd string, _ func(string)) (string,
 	if cmd == "id -u" {
 		return "0", nil
 	}
-	return "ready", nil
+	return "microserver-ssh-install:ready\n", nil
 }
 
 func (sshHTTPRemote) Close() error { return nil }

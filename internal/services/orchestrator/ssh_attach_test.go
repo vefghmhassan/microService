@@ -31,9 +31,9 @@ func (r *attachedSSHRemote) Run(ctx context.Context, cmd string, logLine func(st
 	case strings.Contains(cmd, "rm -rf --one-file-system"):
 		r.resetCount++
 		r.installed = false
-		return "ready", nil
+		return "Removed '/etc/systemd/system/multi-user.target.wants/x-ui.service'.\n" + sshInstallResultPrefix + "ready\n", nil
 	case strings.Contains(cmd, "unsupported-os"):
-		return r.inspection, nil
+		return sshInstallResultPrefix + r.inspection + "\n", nil
 	case strings.Contains(cmd, "XUI_NONINTERACTIVE"):
 		r.installCount++
 		if r.failFirstInstall && r.installCount == 1 {
@@ -153,5 +153,28 @@ func TestAttachSSHRejectsUnsupportedPanelBeforeCreatingServer(t *testing.T) {
 	}
 	if s.ID != 0 || remote.resetCount != 0 {
 		t.Fatalf("unsupported setup created a server or started reset")
+	}
+}
+
+func TestSSHInstallationResultDistinguishesSudoAndSystemctlOutput(t *testing.T) {
+	ready := sshInstallResultPrefix + "ready\n"
+	disableOutput := "Removed '/etc/systemd/system/multi-user.target.wants/x-ui.service'.\n"
+	for _, test := range []struct {
+		out  string
+		err  error
+		want string
+	}{
+		{disableOutput + ready, nil, ""},
+		{ready + disableOutput, nil, ""},
+		{disableOutput, nil, "دریافت نشد"},
+		{ready + ready, nil, "نامعتبر"},
+		{ready, errors.New("exit 1"), "ناموفق"},
+		{sshInstallResultPrefix + "root-required", nil, "sudo"},
+		{sshInstallResultPrefix + "service-layout", nil, "systemd"},
+	} {
+		err := sshInstallationResult(test.out, test.err)
+		if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("result for %q: got %v, want %q", test.out, err, test.want)
+		}
 	}
 }
