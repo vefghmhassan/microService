@@ -17,8 +17,10 @@ import { CopyText } from '../components/CopyText'
 import { HostBadge } from '../components/HostBadge'
 import { ServerActions } from '../components/ServerActions'
 import { AWSReplaceSSHModal } from '../components/AWSSSHFields'
+import { AttachSSHModal } from '../components/AttachSSHModal'
 import { AWSRenameControl } from '../components/AWSRenameControl'
 import { LightsailNetworkTab } from '../components/LightsailNetwork'
+import { AWSIPTab } from '../components/AWSIPTab'
 import { LightsailReconnectModal } from '../components/LightsailReconnectModal'
 import { ProbeTable } from '../components/ProbeTable'
 import { ConnectionQualityTab } from '../components/ConnectionQualityTab'
@@ -39,9 +41,15 @@ export function ServerDetail() {
   const [tab, setTab] = useState('usage')
   const [replaceSSHOpen, setReplaceSSHOpen] = useState(false)
   const [reconnectID, setReconnectID] = useState<number>()
+  const [editSSHOpen, setEditSSHOpen] = useState(false)
+  const resumeSSH = useAction(() => post<Job>(`/servers/${id}/ssh-resume`), {
+    success: 'ادامهٔ راه‌اندازی در صف قرار گرفت',
+    invalidate: [keys.server(id), keys.servers, ['jobs']],
+    onSuccess: (job) => openJob(job.id),
+  })
 
   if (isLoading || !s) return <Skeleton active />
-  const installed = s.xui_port > 0
+  const installed = s.xui_port > 0 && !s.ssh_setup
   const aws = isAWSServer(s)
   const canReconnect = s.provider_account?.type === 'aws_lightsail' && s.provider_account.enabled &&
     installed && !s.aws_setup && ['active', 'filtered', 'stopped', 'aws_recovery', 'error'].includes(s.status)
@@ -59,10 +67,17 @@ export function ServerDetail() {
             <Button onClick={() => setReplaceSSHOpen(true)}>جایگزینی کلید SSH</Button>
           )}
           {canReconnect && !quotaReached && reconnectButton}
+          {s.ssh_attached && !['deleted', 'deleting'].includes(s.status) && (
+            <Button onClick={() => setEditSSHOpen(true)}>ویرایش اتصال SSH</Button>
+          )}
+          {s.ssh_attached && s.ssh_setup && !['deleted', 'deleting'].includes(s.status) && (
+            <Button loading={resumeSSH.isPending} onClick={() => resumeSSH.mutate()}>ادامهٔ راه‌اندازی</Button>
+          )}
           <ServerActions server={s} onJob={(j) => openJob(j.id)} />
         </Space>}
       />
       {aws && <AWSReplaceSSHModal key={id} server={s} open={replaceSSHOpen} onClose={() => setReplaceSSHOpen(false)} />}
+      {s.ssh_attached && editSSHOpen && <AttachSSHModal key={id} server={s} onClose={() => setEditSSHOpen(false)} />}
       {reconnectID === id && <LightsailReconnectModal key={id} server={s}
         onClose={() => setReconnectID(undefined)} onJob={(j) => openJob(j.id)} />}
       {quotaReached ? <Alert type="warning" showIcon title="سهمیهٔ Static IP در Lightsail پر شده است"
@@ -78,6 +93,9 @@ export function ServerDetail() {
           { key: 'overview', label: 'نمای کلی', children: <Overview id={id} installed={installed && awsPanelAvailable(s)} /> },
           { key: 'checks', label: 'چک‌های ایران', children: <Checks id={id} /> },
           { key: 'links', label: 'کانفیگ‌ها', children: <Links id={id} active={tab === 'links'} available={awsPanelAvailable(s)} /> },
+          ...(aws && !['deleted', 'deleting'].includes(s.status)
+            ? [{ key: 'aws-ips', label: 'IPهای AWS', children: <AWSIPTab key={id} id={id} active={tab === 'aws-ips'} lightsail={s.provider_account?.type === 'aws_lightsail'} /> }]
+            : []),
           ...(s.provider_account?.type === 'aws_lightsail' && !['deleted', 'deleting'].includes(s.status)
             ? [{ key: 'network', label: 'شبکه', children: <LightsailNetworkTab key={id} server={s} active={tab === 'network'} /> }]
             : []),
@@ -112,13 +130,18 @@ function Overview({ id, installed }: { id: number; installed: boolean }) {
       <Col xs={24} lg={14}>
         <Card size="small" title="مشخصات">
           <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
-            { label: 'ارائه‌دهنده', children: `${s.provider_account?.name ?? '—'} (${s.provider_account?.type ?? ''})` },
-            { label: 'منطقه / پلن', children: <span dir="ltr">{s.region} / {s.plan}</span> },
-            { label: 'شناسه در ارائه‌دهنده', children: <CopyText text={s.provider_ref} /> },
-            { label: 'روش تعویض IP', children: rotateMethod[aws
-              ? (usesLightsailStaticIP(s.provider_account) ? 'lightsail_static_ip' : 'stop_start')
-              : (s.provider_account?.capabilities?.rotate_method ?? '')] ?? '—' },
-            { label: 'تعداد تعویض IP', children: s.rotate_count },
+            ...(s.ssh_attached ? [
+              { label: 'نوع اتصال', children: 'متصل با SSH' },
+              { label: 'کاربر و پورت SSH', children: <bdi>{s.ssh_user} · {s.ssh_port}</bdi> },
+            ] : [
+              { label: 'ارائه‌دهنده', children: `${s.provider_account?.name ?? '—'} (${s.provider_account?.type ?? ''})` },
+              { label: 'منطقه / پلن', children: <span dir="ltr">{s.region} / {s.plan}</span> },
+              { label: 'شناسه در ارائه‌دهنده', children: <CopyText text={s.provider_ref} /> },
+              { label: 'روش تعویض IP', children: rotateMethod[aws
+                ? (usesLightsailStaticIP(s.provider_account) ? 'lightsail_static_ip' : 'stop_start')
+                : (s.provider_account?.capabilities?.rotate_method ?? '')] ?? '—' },
+              { label: 'تعداد تعویض IP', children: s.rotate_count },
+            ]),
             { label: 'IP فعلی از', children: fmtDate(ipSince(s)) },
             { label: 'آخرین چک', children: `${timeAgo(s.last_check_at)} — ${s.last_check_note || '—'}` },
             { label: 'تمپلیت', children: <StatusTag map={syncStatus} value={s.sync_status} /> },

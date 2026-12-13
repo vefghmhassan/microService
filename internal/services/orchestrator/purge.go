@@ -151,7 +151,14 @@ func (o *Orchestrator) DeleteServer(serverID uint, source string) (*models.Job, 
 // it for full deletion after the given delay (see RunDueDeletes). The time is
 // stored on the row, so a restart does not lose it.
 func (o *Orchestrator) ScheduleDelete(serverID uint, after time.Duration, source string) (*models.Job, error) {
-	if err := o.validateDeleteServer(serverID); err != nil {
+	var s models.Server
+	if err := o.DB.Preload("ProviderAccount").First(&s, serverID).Error; err != nil {
+		return nil, err
+	}
+	if s.SSHAttached {
+		return nil, ErrSSHProviderOperation
+	}
+	if err := o.protectedAWS(&s); err != nil {
 		return nil, err
 	}
 	at := time.Now().Add(after)

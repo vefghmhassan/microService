@@ -34,9 +34,10 @@ func IsAWS(typ string) bool { return typ == "aws_ec2" || typ == "aws_lightsail" 
 
 type AWSInstance struct {
 	Instance
-	Identity   string `json:"identity"`
-	Issue      string `json:"issue,omitempty"`
-	StaticIPv4 bool   `json:"static_ipv4,omitempty"`
+	Identity          string `json:"identity"`
+	Issue             string `json:"issue,omitempty"`
+	StaticIPv4        bool   `json:"static_ipv4,omitempty"`
+	networkInterfaces []string
 }
 
 type AWSLifecycle interface {
@@ -332,6 +333,9 @@ func ec2Instances(page ec2Page, region string) []AWSInstance {
 				i.Issue = "EC2 requires an on-demand instance"
 			}
 			for _, n := range v.Interfaces {
+				if n.ID != "" {
+					i.networkInterfaces = append(i.networkInterfaces, n.ID)
+				}
 				if n.Association.elasticIP() || n.Association.CarrierIP != nil || n.Association.CustomerOwnIP != nil {
 					i.Issue = "Elastic IP is attached"
 				}

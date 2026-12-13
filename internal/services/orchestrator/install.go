@@ -173,6 +173,9 @@ func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *mod
 
 	r.Info("installing 3x-ui %s", version)
 	script := InstallScript(o.Settings.Get(settings.XUIInstallURL), version, s.XUIUsername, pass, s.XUIPort, s.XUIBasePath)
+	if s.SSHAttached {
+		script = "export XUI_DB_TYPE=sqlite\n" + script
+	}
 	installCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	logLine := func(line string) {
@@ -180,12 +183,12 @@ func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *mod
 			r.Logf("out", "%s", line)
 		}
 	}
-	if s.IsAWS() {
+	if s.IsAWS() || s.SSHAttached {
 		// The installer can print its generated login and API token.
 		logLine = nil
 	}
 	if _, err := remote.Run(installCtx, "bash -c "+sshx.ShellQuote(script), logLine); err != nil {
-		if s.IsAWS() {
+		if s.IsAWS() || s.SSHAttached {
 			return fmt.Errorf("نصب 3x-ui ناموفق بود. دسترسی sudo و اتصال سرور به منبع نصب را بررسی کنید")
 		}
 		return fmt.Errorf("3x-ui install: %w", err)
@@ -238,7 +241,7 @@ func (o *Orchestrator) installPanelOpts(ctx context.Context, r *jobs.Run, s *mod
 
 	s.PanelVersion = version
 	columns := []string{"xui_port", "xui_base_path", "xui_username", "xui_password", "xui_token", "xui_scheme", "panel_version"}
-	if s.IsAWS() {
+	if s.IsAWS() || s.SSHAttached {
 		if err := o.DB.Model(s).Select(columns).Updates(s).Error; err != nil {
 			return err
 		}

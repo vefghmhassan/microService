@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Checkbox, Col, Flex, Grid, Input, Row, Segmented, Select, Skeleton, Table, Tag, Typography } from 'antd'
-import { ApiOutlined, CloseCircleOutlined, FilterOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
+import { ApiOutlined, CloseCircleOutlined, FilterOutlined, LinkOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { useLocations, useServers, useSettings } from '../api/hooks'
 import { TrafficBar } from '../components/TrafficBar'
 import type { Server } from '../api/types'
@@ -13,6 +13,7 @@ import { CheckBadge, IPAge, ServerCard } from '../components/ServerCard'
 import { ServerActions } from '../components/ServerActions'
 import { BulkServerActions } from '../components/BulkServerActions'
 import { AttachAWSModal } from '../components/AttachAWSModal'
+import { AttachSSHModal } from '../components/AttachSSHModal'
 import { NewServerModal } from '../components/NewServerModal'
 import { EmptyState } from '../components/EmptyState'
 import { useOpenJob } from '../components/JobViewer'
@@ -77,6 +78,7 @@ export function Servers() {
   const [q, setQ] = useState('')
   const [newOpen, setNewOpen] = useState(false)
   const [attachOpen, setAttachOpen] = useState(false)
+  const [sshOpen, setSSHOpen] = useState(false)
   const nav = useNavigate()
   const openJob = useOpenJob()
   const mobile = !Grid.useBreakpoint().md
@@ -101,7 +103,7 @@ export function Servers() {
   const providerOptions = useMemo(() => {
     const m = new Map<number, { name: string; n: number }>()
     for (const s of data ?? []) {
-      const e = m.get(s.provider_account_id) ?? { name: s.provider_account?.name ?? `#${s.provider_account_id}`, n: 0 }
+      const e = m.get(s.provider_account_id) ?? { name: s.ssh_attached ? 'متصل با SSH' : s.provider_account?.name ?? `#${s.provider_account_id}`, n: 0 }
       e.n++
       m.set(s.provider_account_id, e)
     }
@@ -159,6 +161,7 @@ export function Servers() {
         subtitle={data ? (filtered ? `${list.length} از ${data.length} سرور` : `${data.length} سرور`) : undefined}
         extra={<Flex gap={8} wrap>
           <Button icon={<ApiOutlined />} onClick={() => setAttachOpen(true)}>اتصال سرور AWS</Button>
+          <Button icon={<LinkOutlined />} onClick={() => setSSHOpen(true)}>افزودن سرور با SSH</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewOpen(true)}>سرور جدید</Button>
         </Flex>}
       />
@@ -232,7 +235,7 @@ export function Servers() {
               title: 'مصرف', sorter: (a, b) => a.traffic_up + a.traffic_down - b.traffic_up - b.traffic_down,
               render: (_, s) => <TrafficBar used={s.traffic_up + s.traffic_down} limit={limitOf(s)} compact />,
             },
-            { title: 'ارائه‌دهنده', render: (_, s) => <><Tag>{s.provider_account?.name}</Tag><Typography.Text type="secondary">{s.region}</Typography.Text></> },
+            { title: 'اتصال / ارائه‌دهنده', render: (_, s) => <><Tag>{s.ssh_attached ? 'متصل با SSH' : s.provider_account?.name}</Tag><Typography.Text type="secondary">{s.region}</Typography.Text></> },
             { title: '3x-ui / xray', render: (_, s) => <Typography.Text type="secondary" dir="ltr">{s.panel_version || '—'} / {s.xray_version || '—'}</Typography.Text> },
             { title: 'تمپلیت', dataIndex: 'sync_status', render: (v: string) => <StatusTag map={syncStatus} value={v} /> },
             { title: 'تعویض', dataIndex: 'rotate_count', width: 70, sorter: (a, b) => a.rotate_count - b.rotate_count },
@@ -241,6 +244,10 @@ export function Servers() {
         />
       )}
       <AttachAWSModal open={attachOpen} onClose={() => setAttachOpen(false)} onAttached={(s) => nav(`/servers/${s.id}`)} />
+      {sshOpen && <AttachSSHModal onClose={() => setSSHOpen(false)} onAttached={({ server_id, job }) => {
+        nav(`/servers/${server_id}`)
+        openJob(job.id)
+      }} />}
       <NewServerModal open={newOpen} onClose={() => setNewOpen(false)} onJob={(j) => openJob(j.id)} />
     </>
   )

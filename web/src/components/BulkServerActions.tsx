@@ -12,7 +12,7 @@ const busy = new Set(['creating', 'rotating', 'installing', 'configuring', 'dele
 
 // Rotate is the main button of one server; in bulk it is one more action.
 const rotate: MenuAction = {
-  key: 'rotate', icon: <SwapOutlined />, label: () => 'تعویض IP', show: () => true, ok: (s) => awsPanelAvailable(s) && !busy.has(s.status),
+  key: 'rotate', icon: <SwapOutlined />, label: () => 'تعویض IP', show: (s) => !s.ssh_attached, ok: (s) => awsPanelAvailable(s) && !busy.has(s.status),
 }
 
 /**
@@ -88,7 +88,7 @@ export function BulkServerActions({ selected, onClear }: { selected: Server[]; o
     })
   }
 
-  const items = actions.flatMap((a) => {
+  const items = actions.filter((a) => selected.some(a.show)).flatMap((a) => {
     const n = targets(a).length
     return [
       ...(a.divider ? [{ type: 'divider' as const }] : []),

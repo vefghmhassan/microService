@@ -107,8 +107,13 @@ func (o *Orchestrator) provisionAuto(ctx context.Context, r *jobs.Run) error {
 	}
 	if p.ReplaceServerID != 0 {
 		var old models.Server
-		if err := o.DB.First(&old, p.ReplaceServerID).Error; err == nil && old.IsAWS() {
-			return ErrAWSDeleteProtected
+		if err := o.DB.First(&old, p.ReplaceServerID).Error; err == nil {
+			if old.IsAWS() {
+				return ErrAWSDeleteProtected
+			}
+			if old.SSHAttached {
+				return ErrSSHProviderOperation
+			}
 		}
 	}
 	if p.Count < 1 {
@@ -179,10 +184,9 @@ func (o *Orchestrator) provisionAuto(ctx context.Context, r *jobs.Run) error {
 		if err != nil {
 			r.Logf("warn", "%s/%s: %v", loc.ProviderAccount.Name, loc.Region, err)
 		}
-		if err := o.installKept(r, &p, kept); err != nil {
+		if err := o.installKept(r, &p, kept, key); err != nil {
 			return err
 		}
-		r.Mark(key)
 		need -= len(kept)
 	}
 	if need > 0 {
@@ -253,10 +257,9 @@ func (o *Orchestrator) provisionGroup(ctx context.Context, r *jobs.Run, p *AutoP
 		if err != nil {
 			r.Logf("warn", "%s/%s: %v; trying the next location of the bundle", loc.ProviderAccount.Name, loc.Region, err)
 		}
-		if err := o.installKept(r, p, kept); err != nil {
+		if err := o.installKept(r, p, kept, key); err != nil {
 			return err
 		}
-		r.Mark(key)
 		need -= len(kept)
 	}
 	if need > 0 {
@@ -267,7 +270,7 @@ func (o *Orchestrator) provisionGroup(ctx context.Context, r *jobs.Run, p *AutoP
 
 // installKept queues the 3x-ui install of each server a location kept and
 // counts them in the job.
-func (o *Orchestrator) installKept(r *jobs.Run, p *AutoParams, kept []*models.Server) error {
+func (o *Orchestrator) installKept(r *jobs.Run, p *AutoParams, kept []*models.Server, step string) error {
 	for _, s := range kept {
 		ip := InstallParams{Upload: p.Upload, BaseName: p.BaseName, ReplaceServerID: p.ReplaceServerID, Fresh: true, Attempt: p.Attempt}
 		if ip.Upload == nil {
@@ -275,6 +278,16 @@ func (o *Orchestrator) installKept(r *jobs.Run, p *AutoParams, kept []*models.Se
 			ip.Upload = &up
 		}
 		id := s.ID
+		if s.OVHProvisionSlot != "" {
+			var count int64
+			if err := o.DB.Model(&models.Job{}).Where("server_id = ? AND kind = ?", id, KindInstall).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				p.ReplaceServerID = 0
+				continue
+			}
+		}
 		if _, err := o.Engine.Enqueue(KindInstall, &id, ip, r.Job.Source); err != nil {
 			return err
 		}
@@ -282,8 +295,7 @@ func (o *Orchestrator) installKept(r *jobs.Run, p *AutoParams, kept []*models.Se
 		// Only the first kept server takes over a replaced one.
 		p.ReplaceServerID = 0
 	}
-	r.Set("kept", strconv.Itoa(o.keptSoFar(r)+len(kept)))
-	return nil
+	return r.MarkWithValue(step, "kept", strconv.Itoa(o.keptSoFar(r)+len(kept)))
 }
 
 func (o *Orchestrator) keptSoFar(r *jobs.Run) int {
@@ -314,6 +326,7 @@ func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models
 	// Creation is a quick API call; do it in sequence so a "limit" error
 	// cleanly marks where the location ran out.
 	var cands []*candidate
+	ovh, isOVH := prov.(*providers.OVH)
 	for i := 0; i < max; i++ {
 		s := &models.Server{
 			Name:              sanitizeName(fmt.Sprintf("ms-%s-%s", loc.Region, randomSuffix(2))),
@@ -330,14 +343,38 @@ func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models
 		} else if loc.DNS.On() {
 			s.DNS = loc.DNS
 		}
-		if err := o.DB.Create(s).Error; err != nil {
-			return nil, err
+		var createErr error
+		if isOVH {
+			s.OVHProvisionSlot = fmt.Sprintf("job:%d:location:%d:%d:%s:%d", r.Job.ID, loc.ID, acc.ID, loc.Region, i)
+			createErr = o.DB.Where("ovh_provision_slot = ?", s.OVHProvisionSlot).FirstOrCreate(s).Error
+			s.ProviderAccount = acc
+		} else {
+			createErr = o.DB.Create(s).Error
 		}
-		inst, err := prov.Create(ctx, o.createRequest(s))
+		if createErr != nil {
+			return nil, createErr
+		}
+		if isOVH && (s.Status == models.ServerDeleted || s.Status == models.ServerDeleting) {
+			continue
+		}
+		if isOVH && s.ProviderRef != "" {
+			cands = append(cands, &candidate{s: s})
+			continue
+		}
+		req := o.createRequest(s)
+		var inst *providers.Instance
+		if isOVH {
+			inst, err = o.createOVHInstance(ctx, r, ovh, s, req)
+		} else {
+			inst, err = prov.Create(ctx, req)
+		}
 		if err != nil {
 			s.Status, s.LastError = models.ServerDeleted, truncate(err.Error(), 500)
+			if isOVH && s.OVHCreateIntent != "" {
+				s.Status = models.ServerError
+			}
 			o.save(r, s, "status", "last_error")
-			if providers.IsCapacityErr(err) {
+			if !errors.Is(err, providers.ErrOVHCreateUnknown) && providers.IsCapacityErr(err) {
 				r.Info("location full after %d servers (%v)", i, truncate(err.Error(), 160))
 				break
 			}
@@ -347,8 +384,15 @@ func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models
 			r.Logf("warn", "create #%d: %v", i+1, err)
 			break
 		}
-		s.ProviderRef = inst.Ref
-		o.save(r, s, "provider_ref")
+		if isOVH {
+			if err := o.saveOVHCreated(s, inst); err != nil {
+				return nil, err
+			}
+			r.PublishServer(s)
+		} else {
+			s.ProviderRef = inst.Ref
+			o.save(r, s, "provider_ref")
+		}
 		cands = append(cands, &candidate{s: s})
 	}
 	if len(cands) == 0 {
@@ -356,8 +400,15 @@ func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models
 	}
 	r.Info("built %d candidates; checking them from Iran in parallel", len(cands))
 
+	var kept []*models.Server
 	var wg sync.WaitGroup
 	for _, c := range cands {
+		if isOVH && (c.s.Status == models.ServerInstalling || c.s.Status == models.ServerActive) {
+			// A resumed location can already have retained candidates or
+			// dispatched their install jobs. Keep those ahead of new probes.
+			kept = append(kept, c.s)
+			continue
+		}
 		wg.Add(1)
 		go func(c *candidate) {
 			defer wg.Done()
@@ -365,10 +416,12 @@ func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models
 		}(c)
 	}
 	wg.Wait()
+	if isOVH && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 
 	// Healthy first; when no source could decide at all, an unknown one is
 	// better than nothing.
-	var kept []*models.Server
 	for _, want := range []string{checker.Healthy, checker.Unknown} {
 		for _, c := range cands {
 			if len(kept) < need && c.err == nil && c.verdict == want {
@@ -385,6 +438,9 @@ func (o *Orchestrator) tryLocation(ctx context.Context, r *jobs.Run, loc *models
 	keptSet := map[uint]bool{}
 	for _, s := range kept {
 		keptSet[s.ID] = true
+		if isOVH && s.Status == models.ServerActive {
+			continue
+		}
 		s.Status = models.ServerInstalling
 		o.save(r, s, "status")
 	}

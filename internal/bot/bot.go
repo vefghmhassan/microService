@@ -180,6 +180,12 @@ func (m *Manager) NotifyServer(s *models.Server, text string) {
 			{Text: "🖥 جزئیات", CallbackData: fmt.Sprintf("srv:%d", s.ID)},
 		}}
 	}
+	if s.SSHAttached {
+		kb.InlineKeyboard = [][]tgm.InlineKeyboardButton{{
+			{Text: "حذف از مدیریت", CallbackData: fmt.Sprintf("del:%d", s.ID)},
+			{Text: "🖥 جزئیات", CallbackData: fmt.Sprintf("srv:%d", s.ID)},
+		}}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, id := range chats {
@@ -421,11 +427,26 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 		m.send(ctx, b, chat, done, nil)
 	}
 
-	if action == "del" || action == "rpl" {
+	sshAttached := false
+	if action == "del" || action == "rpl" || action == "rplok" || action == "rot" || action == "rotok" ||
+		action == "chk" || action == "syn" || action == "upl" {
 		var s models.Server
-		if m.DB.First(&s, id).Error == nil && s.IsAWS() {
-			m.send(ctx, b, chat, "حذف سرورهای AWS فقط از بخش حذف حساب ارائه‌دهنده ممکن است.", nil)
-			return
+		if m.DB.First(&s, id).Error == nil {
+			if (action == "del" || action == "rpl") && s.IsAWS() {
+				m.send(ctx, b, chat, "حذف سرورهای AWS فقط از بخش حذف حساب ارائه‌دهنده ممکن است.", nil)
+				return
+			}
+			sshAttached = s.SSHAttached
+			if sshAttached && action != "del" {
+				if action == "rpl" || action == "rplok" || action == "rot" || action == "rotok" {
+					m.send(ctx, b, chat, orchestrator.ErrSSHProviderOperation.Error(), nil)
+					return
+				}
+				if s.SSHSetup != "" {
+					m.send(ctx, b, chat, orchestrator.ErrSSHSetupState.Error(), nil)
+					return
+				}
+			}
 		}
 	}
 	switch action {
@@ -473,7 +494,11 @@ func (m *Manager) callback(ctx context.Context, b *tg.Bot, u *tgm.Update) {
 		}
 		m.send(ctx, b, chat, "♻️ جایگزینی سرور در صف قرار گرفت؛ نتیجه را خبر می‌دهم.", nil)
 	case "del":
-		m.send(ctx, b, chat, "⚠️ سرور برای همیشه حذف شود؟", [][]tgm.InlineKeyboardButton{{
+		confirm := "⚠️ سرور برای همیشه حذف شود؟"
+		if sshAttached {
+			confirm = "سرور از مدیریت پنل حذف شود؟ ماشین و 3x-ui روی میزبان باقی می‌مانند."
+		}
+		m.send(ctx, b, chat, confirm, [][]tgm.InlineKeyboardButton{{
 			{Text: "🗑 بله، حذف کن", CallbackData: fmt.Sprintf("delok:%d", id)},
 			{Text: "انصراف", CallbackData: fmt.Sprintf("srv:%d", id)},
 		}})
@@ -537,6 +562,8 @@ func (m *Manager) showServer(ctx context.Context, b *tg.Bot, chat int64, id uint
 	prov := ""
 	if s.ProviderAccount != nil {
 		prov = s.ProviderAccount.Name
+	} else if s.SSHAttached {
+		prov = "متصل با SSH"
 	}
 	traffic := humanBytes(s.TrafficUp + s.TrafficDown)
 	if m.Orch != nil {
@@ -557,6 +584,13 @@ func (m *Manager) showServer(ctx context.Context, b *tg.Bot, chat int64, id uint
 		buttons = buttons[:len(buttons)-1]
 		if s.Status != models.ServerActive && s.Status != models.ServerFiltered {
 			buttons = nil
+		}
+	}
+	if s.SSHAttached {
+		buttons[0] = buttons[0][1:]
+		buttons[3] = []tgm.InlineKeyboardButton{{Text: "حذف از مدیریت", CallbackData: fmt.Sprintf("del:%d", id)}}
+		if s.SSHSetup != "" {
+			buttons = buttons[3:]
 		}
 	}
 	m.send(ctx, b, chat, text, buttons)
@@ -686,6 +720,7 @@ func kindFa(k string) string {
 		orchestrator.KindDelete: "حذف", orchestrator.KindXrayVersion: "تغییر هسته", orchestrator.KindPanelVersion: "تغییر نسخه پنل",
 		orchestrator.KindProvisionAuto: "ساخت خودکار", orchestrator.KindPurgeProvider: "حذف حساب ارائه‌دهنده",
 		orchestrator.KindUnpublish: "حذف از پنل‌ها",
+		orchestrator.KindSSHSetup:  "اتصال با SSH و نصب 3x-ui",
 	}[k]; ok {
 		return v
 	}

@@ -132,6 +132,9 @@ func (o *Orchestrator) rotateLightsailIP(ctx context.Context, r *jobs.Run, s *mo
 					return errors.New("Lightsail reports conflicting information about the current Static IP")
 				}
 				rot.Original = ip
+				if err := o.rememberLightsailIP(s, ip, true); err != nil {
+					return err
+				}
 			}
 			rot.ManagedBefore = providers.LightsailStaticIP{Name: s.LightsailStaticIPName, ARN: s.LightsailStaticIPARN}
 			op.OriginalIP = inst.IPv4

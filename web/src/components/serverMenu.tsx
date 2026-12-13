@@ -32,6 +32,7 @@ export interface MenuAction {
 const installed = (s: Server) => s.xui_port > 0
 
 export const awsDetachAction = 'aws-detach'
+export const sshDetachAction = 'ssh-detach'
 
 export const menuActions: MenuAction[] = [
   { key: 'check', icon: <RadarChartOutlined />, label: () => 'چک از ایران', show: () => true },
@@ -42,7 +43,7 @@ export const menuActions: MenuAction[] = [
     confirm: { title: (w) => `3x-ui روی ${w} دوباره نصب شود؟`, content: () => 'تنظیمات پنل حفظ می‌شود و تمپلیت مشترک دوباره اعمال می‌گردد.', okText: 'نصب' },
   },
   {
-    key: 'replace', icon: <RetweetOutlined />, label: () => 'جایگزینی با سرور جدید', show: (s) => !isAWSServer(s), ok: (s) => !s.replacing_at, buys: true,
+    key: 'replace', icon: <RetweetOutlined />, label: () => 'جایگزینی با سرور جدید', show: (s) => !isAWSServer(s) && !s.ssh_attached, ok: (s) => !s.replacing_at, buys: true,
     confirm: {
       title: (w) => `${w} با سرور جدید جایگزین شود؟`, okText: 'جایگزینی',
       content: () => 'سرور جدید (اول در همین لوکیشن، بعد طبق اولویت لوکیشن‌ها) ساخته و چک می‌شود، کانفیگ‌ها در vpn-pannel به آن منتقل می‌شوند و سرور قبلی حذف می‌شود.',
@@ -55,7 +56,7 @@ export const menuActions: MenuAction[] = [
     label: (s) => (s === null ? 'گرفتن / تمدید SSL آی‌پی (۶ روزه)' : s.ip_cert ? 'تمدید SSL آی‌پی (۶ روزه)' : 'گرفتن SSL آی‌پی (۶ روزه)'),
   },
   {
-    key: 'node-join', icon: <ApartmentOutlined />, show: (s) => s.role === 'node' || s.role === '', ok: installed,
+    key: 'node-join', icon: <ApartmentOutlined />, show: (s) => !s.ssh_attached && (s.role === 'node' || s.role === ''), ok: installed,
     label: (s) => (s === null ? 'ثبت در پنل مادر / تبدیل به نود' : s.role === 'node' ? 'ثبت دوباره در پنل مادر' : 'تبدیل به نود پنل مادر'),
   },
   { key: 'node-leave', icon: <ApartmentOutlined />, label: () => 'خروج از پنل مادر', show: (s) => s.role === 'node' },
@@ -66,17 +67,24 @@ export const menuActions: MenuAction[] = [
       content: () => 'کانفیگ‌ها از همه پنل‌های مقصد (vpn-pannel) و کانفیگ‌های هوشمند پاک می‌شود. خود سرور حذف نمی‌شود و بعداً با «بارگذاری در vpn-pannel» می‌توان دوباره فرستاد.',
     },
   },
-  { key: 'cancel-delete', icon: <CloseCircleOutlined />, label: () => 'لغو حذف زمان‌بندی‌شده', show: (s) => !isAWSServer(s) && !!s.delete_at },
+  { key: 'cancel-delete', icon: <CloseCircleOutlined />, label: () => 'لغو حذف زمان‌بندی‌شده', show: (s) => !isAWSServer(s) && !s.ssh_attached && !!s.delete_at },
   {
-    key: 'schedule-delete', icon: <ClockCircleOutlined />, label: (_, d) => `حذف از پنل‌ها و حذف سرور بعد از ${d}`, show: (s) => !isAWSServer(s) && !s.delete_at, danger: true,
+    key: 'schedule-delete', icon: <ClockCircleOutlined />, label: (_, d) => `حذف از پنل‌ها و حذف سرور بعد از ${d}`, show: (s) => !isAWSServer(s) && !s.ssh_attached && !s.delete_at, danger: true,
     confirm: {
       title: (w) => `${w} حذف شود؟`, okText: 'حذف',
       content: (d) => `کانفیگ‌ها همین الان از همه پنل‌های مقصد و کانفیگ‌های هوشمند پاک می‌شود و ${d} بعد خود سرور به‌طور کامل حذف می‌شود. تا قبل از آن می‌توانید حذف را لغو کنید.`,
     },
   },
   {
-    key: 'delete', icon: <DeleteOutlined />, label: () => 'حذف سرور', show: (s) => !isAWSServer(s), danger: true,
+    key: 'delete', icon: <DeleteOutlined />, label: () => 'حذف سرور', show: (s) => !isAWSServer(s) && !s.ssh_attached, danger: true,
     confirm: { title: (w) => `${w} حذف شود؟`, content: () => 'سرور در ارائه‌دهنده حذف و کانفیگ‌های آن در vpn-pannel غیرفعال می‌شوند.', okText: 'حذف' },
+  },
+  {
+    key: sshDetachAction, icon: <DisconnectOutlined />, label: () => 'حذف از مدیریت', show: (s) => !!s.ssh_attached, danger: true,
+    confirm: {
+      title: (w) => `${w} از مدیریت حذف شود؟`, okText: 'حذف از مدیریت',
+      content: () => 'اطلاعات ورود ذخیره‌شده و انتشارهای مدیریت‌شده پاک می‌شوند. ماشین و 3x-ui روی میزبان باقی می‌مانند.',
+    },
   },
   {
     key: awsDetachAction, icon: <DisconnectOutlined />, label: () => 'حذف AWS از فهرست', show: isAWSServer, danger: true,
@@ -89,4 +97,6 @@ export const menuActions: MenuAction[] = [
 
 /** Whether action a can run on s right now. */
 export const canRun = (a: MenuAction, s: Server) =>
-  s.status !== 'deleted' && (a.key === awsDetachAction || awsPanelAvailable(s)) && a.show(s) && (a.ok?.(s) ?? true)
+  s.status !== 'deleted' && (a.key === awsDetachAction || awsPanelAvailable(s)) &&
+  (!s.ssh_attached || (s.status !== 'deleting' && (!s.ssh_setup || a.key === sshDetachAction))) &&
+  a.show(s) && (a.ok?.(s) ?? true)

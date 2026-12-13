@@ -216,6 +216,7 @@ export interface Option {
   description?: string
   country?: string
   price_hourly?: number
+  price_hourly_display?: string
   price_monthly?: number
   zones?: string[]
 }
@@ -273,6 +274,9 @@ export interface Server extends DNSFields {
   provider_account?: ProviderAccount
   provider_ref: string
   ssh_user?: string
+  ssh_attached?: boolean
+  ssh_port?: number
+  ssh_setup?: 'reset' | 'install' | 'configure' | 'publish'
   aws_setup?: 'discover' | 'install' | 'template'
   region: string
   plan: string
@@ -947,4 +951,24 @@ export interface ConnectionProbe {
   asn: number
   isp?: string
   last_seen?: string
+}
+
+export interface AWSIP {
+  id: string
+  name?: string
+  address: string
+  status: 'attached' | 'detached'
+  can_release: boolean
+  release_pending: boolean
+  blocked_reason?: string
+}
+
+export interface AWSIPInventory {
+  account_name: string
+  aws_account_id: string
+  region: string
+  current_ipv4: string
+  attached_ips: AWSIP[]
+  detached_ips: AWSIP[]
+  account_detached_ips: AWSIP[]
 }

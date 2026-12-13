@@ -28,6 +28,7 @@ export const jobStatus: Record<Job['status'], { label: string; color: string }> 
 export const jobKind: Record<string, string> = {
   aws_rename: 'تغییر نام سرور و کانفیگ‌ها',
   provision: 'ساخت سرور',
+  ssh_setup: 'اتصال با SSH و نصب 3x-ui',
   aws_power: 'عملیات سرور AWS',
   lightsail_network: 'اعمال Ruleهای شبکه Lightsail',
   aws_publish_all: 'ارسال خودکار کانفیگ‌های AWS',
@@ -39,6 +40,7 @@ export const jobKind: Record<string, string> = {
   upload: 'بارگذاری در vpn-pannel',
   delete: 'حذف سرور',
   aws_detach: 'حذف AWS از فهرست',
+  aws_release_ip: 'آزادسازی IP در Lightsail',
   xray_version: 'تغییر هسته Xray',
   panel_version: 'تغییر نسخه پنل',
   check_all: 'چک همه سرورها',

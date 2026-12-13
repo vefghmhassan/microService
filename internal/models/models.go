@@ -243,7 +243,7 @@ type Server struct {
 	Image             string           `gorm:"size:128" json:"image"`
 	Country           string           `gorm:"size:2" json:"country"`
 	Status            string           `gorm:"size:20;index" json:"status"`
-	IPv4              string           `gorm:"size:45;index" json:"ipv4"`
+	IPv4              string           `gorm:"size:45;index;uniqueIndex:idx_server_ssh_ipv4,where:ssh_attached = 1 AND status <> 'deleted'" json:"ipv4"`
 	IPRef             string           `gorm:"size:64" json:"ip_ref"`
 	// IPv6 is the server's public IPv6 (every server is dual-stack).
 	IPv6 string `gorm:"size:45;index" json:"ipv6"`
@@ -254,6 +254,15 @@ type Server struct {
 	SSHHostKey            string        `gorm:"type:text" json:"-"`
 	SSHUser               string        `gorm:"size:64" json:"ssh_user,omitempty"`
 	SSHPrivateKey         secret.String `json:"-"`
+	SSHAttached           bool          `gorm:"not null;default:false" json:"ssh_attached,omitempty"`
+	SSHPort               int           `json:"ssh_port,omitempty"`
+	SSHPassword           secret.String `json:"-"`
+	SSHKeyPassphrase      secret.String `json:"-"`
+	SSHSetup              string        `gorm:"not null;default:''" json:"ssh_setup,omitempty"`
+	SSHTrafficCapNotified bool          `gorm:"not null;default:false" json:"-"`
+	OVHProvisionSlot      string        `gorm:"uniqueIndex:idx_server_ovh_provision_slot,where:ovh_provision_slot <> ''" json:"-"`
+	OVHCreateIntent       string        `gorm:"not null;default:''" json:"-"`
+	OVHRotationJobID      uint          `json:"-"`
 	AWSIdentity           string        `gorm:"not null;default:'';uniqueIndex:idx_server_aws_identity,where:aws_identity <> ''" json:"-"`
 	AWSOperation          string        `gorm:"type:text" json:"-"`
 	AWSSetup              string        `gorm:"not null;default:''" json:"aws_setup,omitempty"`
@@ -837,7 +846,7 @@ type Setting struct {
 
 func All() []any {
 	return []any{
-		&AdminUser{}, &ProviderAccount{}, &Location{}, &Server{}, &InboundStat{}, &IPAddress{},
+		&AdminUser{}, &ProviderAccount{}, &Location{}, &Server{}, &InboundStat{}, &IPAddress{}, &LightsailIPLink{},
 		&CheckRun{}, &CheckProbe{}, &XrayTemplate{}, &InboundTemplate{},
 		&Job{}, &JobLog{}, &Setting{}, &ClientIP{}, &IPGeo{}, &Destination{},
 		&CloudflareAccount{}, &Certificate{}, &CleanIP{}, &CleanIPSource{}, &CDNAddon{},

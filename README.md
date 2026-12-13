@@ -24,6 +24,30 @@ A service that buys pay-as-you-go servers through provider APIs, checks whether 
 
 When a server is recreated, 3x-ui and the template are installed again automatically.
 
+### OVHcloud Public Cloud
+
+Add an **OVHcloud Public Cloud** account under **ارائه‌دهنده‌ها**. Select the API endpoint that matches the account (`ovh-eu`, `ovh-ca`, or `ovh-us`), enter the existing Public Cloud Project ID, and supply the Application Key, Application Secret, and Consumer Key. [Create OVHcloud API keys](https://docs.ovhcloud.com/en/guides/manage-and-operate/api/first-steps)
+
+Grant the Consumer Key permissions on the intended project. Replace `PROJECT_ID` in the following paths with that project's ID.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/cloud/project/PROJECT_ID` | Test the account |
+| GET | `/cloud/project/PROJECT_ID/region`, `/flavor`, `/image`, `/sshkey`, `/instance`, `/instance/*` (same project prefix) | Read the catalog, read SSH keys, and track created instances |
+| POST | `/cloud/project/PROJECT_ID/sshkey`, `/cloud/project/PROJECT_ID/instance` | Import the SSH key and create instances |
+| DELETE | `/cloud/project/PROJECT_ID/instance/*` | Delete managed instances and replace filtered IPs |
+| GET | `/me`, `/cloud/project/PROJECT_ID/usage/current` | Show hourly catalog prices and project spend |
+
+Under **سرور جدید**, choose **دستی (یک لوکیشن)**, select the OVHcloud account, and pick a region, plan, and Linux image. The form selects Ubuntu 24.04 when available and displays the account's hourly catalog rate when OVH publishes a match. If a create response is lost, the job looks up the submitted machine name in the same project and region. The job log includes that name if the outcome still needs to be checked. [OVHcloud instance creation reference](https://docs.ovhcloud.com/en/guides/public-cloud/compute/getting-started)
+
+## Attaching a server with SSH
+
+On the Servers page, open **افزودن سرور با SSH**. Enter the public IPv4 address, SSH port, and username for an Ubuntu or Debian server. Compare the SSH host fingerprint with the one from your server console. Authenticate as root or as a user with passwordless sudo. Use the SSH password, paste a PEM or OpenSSH private key, or select the key file. A private key with a passphrase uses the passphrase field.
+
+Use HTTPS when connecting to microServer from another machine. For TLS terminated at a reverse proxy, set `CONNECTION_PROBE_TRUSTED_PROXIES` to the immediate trusted proxy and configure it to set `X-Forwarded-Proto`. The app encrypts saved SSH credentials and uses them for subsequent management.
+
+**اتصال و نصب تازه** permanently removes any existing standard systemd/SQLite 3x-ui installation and its data before installing a fresh panel. An attachment uses the normal templates, monitoring, links, and publishing settings. Open the server detail to continue a failed setup or change SSH credentials. **حذف از مدیریت** removes the saved credentials and managed publications while leaving the machine and its 3x-ui service in place.
+
 ## Attaching AWS instances
 
 Add an **AWS EC2** or **AWS Lightsail** account, then use **اتصال سرور AWS** on the Servers page to choose an existing instance by Region. Select the instance's PEM or OpenSSH private-key file and enter the SSH user. The user needs root or passwordless sudo for automatic setup. EC2 requires an on-demand instance with an EBS root volume and a dynamic public IPv4. Lightsail supports attaching instances with dynamic or static public IPv4.
@@ -55,6 +79,12 @@ Enable **تعویض با Static IP** when editing a Lightsail account. The optio
 Allow `lightsail:GetStaticIps`, `lightsail:GetStaticIp`, `lightsail:GetOperation`, `lightsail:AllocateStaticIp`, `lightsail:AttachStaticIp`, `lightsail:DetachStaticIp`, and `lightsail:ReleaseStaticIp`. The job verifies SSH, 3x-ui and reachability from Iran before publishing the new address. If AWS rejects the initial allocation, the current address stays in service. If publication or cleanup fails, use **ادامه عملیات AWS** to continue from the saved step.
 
 microServer retains manually allocated addresses in AWS and releases its own previous address after publication succeeds. When a swap rolls back, it reattaches the previous Static IP if one existed. AWS can assign a different dynamic address on rollback from the first swap. Review detached addresses in the Lightsail console for ongoing AWS charges, including after deleting an instance.
+
+### AWS IP inventory
+
+Open **IPهای AWS** on a Lightsail or EC2 server to see its current IPv4 and reserved addresses in its Region. **IPهای حساب با سرور نامشخص** lists detached addresses without verified attribution to that instance. Lightsail records the address ARN against the instance ARN during managed allocations and confirmed attachments. Existing rotation records can also establish that history.
+
+Reading the inventory requires `lightsail:GetInstance` and `lightsail:GetStaticIps` for Lightsail, or `ec2:DescribeInstances` and `ec2:DescribeAddresses` for EC2. Lightsail release also requires `lightsail:GetStaticIp`, `lightsail:GetOperation` and `lightsail:ReleaseStaticIp`. Release is available for individual, detached Lightsail addresses. Under **IPهای حساب با سرور نامشخص**, confirm the exact IPv4 for an address with no recorded instance attribution. The panel checks publication and AWS state before asking AWS to reclaim the address. If the response is interrupted, **بررسی نتیجه** checks AWS using the stored request without issuing another release.
 
 ## Server creation flow (`provision` job)
 

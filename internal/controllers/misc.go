@@ -413,6 +413,7 @@ func (a *App) Meta(c *fiber.Ctx) error {
 			orchestrator.KindSync, orchestrator.KindSyncAll, orchestrator.KindUpload, orchestrator.KindDelete,
 			orchestrator.KindXrayVersion, orchestrator.KindPanelVersion, orchestrator.KindCheckAll,
 			orchestrator.KindProvisionAuto, orchestrator.KindPurgeProvider, orchestrator.KindUnpublish, orchestrator.KindLightsailNetwork,
+			orchestrator.KindSSHSetup,
 		},
 	})
 }

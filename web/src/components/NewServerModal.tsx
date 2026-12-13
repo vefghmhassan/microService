@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Typography } from 'antd'
 import { Link } from 'react-router-dom'
 import { isAWSProvider } from '../lib/aws'
-import { keys, post, useAction, useLightsailCatalog, useLocationGroups, useLocations, useNearestRegions, usePlans, useProviders, useRegions } from '../api/hooks'
+import { keys, post, useAction, useLightsailCatalog, useLocationGroups, useLocations, useNearestRegions, usePlans, useProviderImages, useProviders, useRegions } from '../api/hooks'
 import type { IPFamily, Job } from '../api/types'
 import { flagEmoji, money } from '../lib/format'
 import { rotateMethod } from '../lib/labels'
@@ -31,6 +31,7 @@ interface Values {
 type Mode = 'auto' | 'group' | 'nearest' | 'manual'
 
 const matchLabel: Record<string, string> = { region: '', city: ' (از روی نام شهر)', country: ' (تقریبی، از روی کشور)' }
+const sameOption = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
 
 /**
  * NewServerModal buys a server: account → region → plan (live from the
@@ -64,6 +65,7 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
   const { data: accounts } = useProviders()
   const account = accounts?.find((a) => a.id === accountId)
   const lightsail = !auto && account?.type === 'aws_lightsail'
+  const ovh = !auto && account?.type === 'ovh'
   const sourceId = Form.useWatch('source_location_id', form)
   const targetId = Form.useWatch('target_account_id', form)
   const target = accounts?.find((a) => a.id === targetId)
@@ -76,22 +78,40 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
   const count = Form.useWatch('count', form)
   const regions = useRegions(open && !auto ? accountId : undefined)
   const plans = usePlans(open && !auto && !lightsail ? accountId : undefined, region)
+  const images = useProviderImages(open && ovh ? accountId : undefined, region)
   const catalog = useLightsailCatalog(open && lightsail ? accountId : undefined, region)
   const zones = regions.data?.find((r) => r.id === region)?.zones ?? []
   const selectedImage = catalog.data?.images.find((item) => item.id === image)
   const compatiblePlans = selectedImage ? catalog.data?.plans.filter((item) => item.power >= selectedImage.min_power) ?? [] : []
   const selectedPlan = compatiblePlans.find((item) => item.id === plan)
   const catalogError = lightsail ? regions.error ?? catalog.error : null
+  const ovhCatalogError = ovh ? regions.error ?? plans.error ?? images.error : null
+  const validOVHSelection = regions.data?.some((item) => item.id === region) &&
+    plans.data?.some((item) => item.id === plan) && images.data?.some((item) => item.id === image)
 
   useEffect(() => {
     if (account) {
+      const liveImages = account.type === 'aws_lightsail' || account.type === 'ovh'
       form.setFieldsValue({
         region: account.default_region || undefined, zone: undefined,
-        plan: account.type === 'aws_lightsail' ? undefined : account.default_plan || undefined,
-        country: account.country || undefined, image: account.type === 'aws_lightsail' ? undefined : account.default_image || undefined,
+        plan: liveImages ? undefined : account.default_plan || undefined,
+        country: account.country || undefined, image: liveImages ? undefined : account.default_image || undefined,
       })
     }
   }, [account, form])
+
+  useEffect(() => {
+    if (!ovh || !account || !region) return
+    if (!form.getFieldValue('image')) {
+      const defaultImage = account.default_image || account.capabilities.default_image
+      const option = images.data?.find((item) => item.id === defaultImage || sameOption(item.name, defaultImage))
+      if (option) form.setFieldValue('image', option.id)
+    }
+    if (region === account.default_region && !form.getFieldValue('plan')) {
+      const option = plans.data?.find((item) => item.id === account.default_plan || sameOption(item.description, account.default_plan))
+      if (option) form.setFieldValue('plan', option.id)
+    }
+  }, [account, form, images.data, ovh, plans.data, region])
 
   const create = useAction((v: Values) => {
     if (auto) {
@@ -125,7 +145,7 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
       cancelText="انصراف"
       onCancel={onClose}
       confirmLoading={create.isPending}
-      okButtonProps={{ disabled: lightsail && (!!catalogError || !zones.includes(zone ?? '') || !selectedPlan) }}
+      okButtonProps={{ disabled: (lightsail && (!!catalogError || !zones.includes(zone ?? '') || !selectedPlan)) || (ovh && (!!ovhCatalogError || !validOVHSelection)) }}
       onOk={() => { void form.validateFields().then((v) => create.mutate(v), () => {}) }}
       destroyOnHidden
       width={560}
@@ -237,9 +257,14 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
             disabled={!accountId}
             placeholder={regions.error ? (regions.error as Error).message : 'انتخاب منطقه'}
             options={regions.data?.map((r) => ({ value: r.id, label: lightsail ? `${r.name} (${r.id})` : `${r.country ? r.country + ' · ' : ''}${r.name}` }))}
-            onChange={() => form.setFieldsValue(lightsail ? { zone: undefined, image: undefined, plan: undefined } : { plan: undefined })}
+            onChange={() => form.setFieldsValue(lightsail || ovh ? { zone: undefined, image: undefined, plan: undefined } : { plan: undefined })}
           />
         </Form.Item>
+        {ovhCatalogError && (
+          <Alert type="error" showIcon style={{ marginBottom: 16 }} title="خواندن گزینه‌های OVHcloud ناموفق بود"
+            description={ovhCatalogError.message}
+            action={<Button size="small" onClick={() => void (regions.error ? regions.refetch() : plans.error ? plans.refetch() : images.refetch())}>تلاش دوباره</Button>} />
+        )}
         {lightsail ? <>
           {catalogError && (
             <Alert type="error" showIcon style={{ marginBottom: 16 }} title="خواندن گزینه‌های Lightsail ناموفق بود"
@@ -282,16 +307,24 @@ export function NewServerModal({ open, onClose, onJob }: { open: boolean; onClos
             loading={plans.isLoading}
             disabled={!region}
             placeholder="انتخاب پلن"
+            notFoundContent={ovh ? 'پلن در دسترس نیست' : undefined}
             options={plans.data?.map((p) => ({
               value: p.id,
-              label: `${p.name}${p.price_hourly ? ` — ${money(p.price_hourly)}/h` : ''}${p.price_monthly ? ` (${money(p.price_monthly)}/mo)` : ''}`,
+              label: ovh
+                ? `${p.name} · ${p.price_hourly_display ? `${p.price_hourly_display} / ساعت` : 'قیمت در دسترس نیست'}`
+                : `${p.name}${p.price_hourly ? ` — ${money(p.price_hourly)}/h` : ''}${p.price_monthly ? ` (${money(p.price_monthly)}/mo)` : ''}`,
             }))}
           />
         </Form.Item>}
         <Form.Item name="name" label="نام (اختیاری)" tooltip="خالی بماند تا خودکار ساخته شود">
           <Input placeholder="de-fsn-01" dir="ltr" />
         </Form.Item>
-        {!lightsail && <Form.Item name="image" label="ایمیج (اختیاری)" tooltip={`پیش‌فرض: ${account?.capabilities.default_image ?? ''}`}>
+        {ovh && <Form.Item name="image" label="ایمیج لینوکس" rules={[{ required: true, message: 'ایمیج را انتخاب کنید' }]}>
+          <Select showSearch={{ optionFilterProp: 'label' }} disabled={!region} loading={images.isLoading}
+            placeholder="انتخاب ایمیج" notFoundContent="ایمیج در دسترس نیست"
+            options={images.data?.map((item) => ({ value: item.id, label: item.name }))} />
+        </Form.Item>}
+        {!lightsail && !ovh && <Form.Item name="image" label="ایمیج (اختیاری)" tooltip={`پیش‌فرض: ${account?.capabilities.default_image ?? ''}`}>
           <Input placeholder={account?.capabilities.default_image} dir="ltr" />
         </Form.Item>}
         <Form.Item name="country" label="کد کشور (برای vpn-pannel)">

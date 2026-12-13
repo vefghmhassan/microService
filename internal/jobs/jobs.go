@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -328,12 +329,29 @@ func (r *Run) Done(step string) bool {
 func (r *Run) Mark(step string) { r.Set("done:"+step, true) }
 
 func (r *Run) Set(key string, v any) {
+	_ = r.setState(map[string]any{key: v})
+}
+
+// MarkWithValue checkpoints a completed step and its result together.
+func (r *Run) MarkWithValue(step, key string, v any) error {
+	return r.setState(map[string]any{"done:" + step: true, key: v})
+}
+
+func (r *Run) setState(values map[string]any) error {
 	r.mu.Lock()
-	r.state[key] = v
-	b, _ := json.Marshal(r.state)
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	next := maps.Clone(r.state)
+	maps.Copy(next, values)
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if err := r.e.db.Model(r.Job).Update("state", string(b)).Error; err != nil {
+		return err
+	}
+	r.state = next
 	r.Job.State = string(b)
-	r.e.db.Model(r.Job).Update("state", r.Job.State)
+	return nil
 }
 
 func (r *Run) GetString(key string) string {

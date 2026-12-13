@@ -39,6 +39,10 @@ type LightsailStaticIPs interface {
 	StaticIPOperation(ctx context.Context, ref, identity, operationID string) (bool, error)
 }
 
+type LightsailIPInventory interface {
+	ListStaticIPs(ctx context.Context, ref, identity string) ([]LightsailStaticIP, error)
+}
+
 func (p *awsProvider) lightsailInstanceClient(ref, identity string) (*lightsail.Client, string, arn.ARN, error) {
 	cfg, instance, err := p.target(ref)
 	if err != nil {
@@ -60,7 +64,7 @@ func readLightsailIP(row lightsailtypes.StaticIp, owner arn.ARN) (LightsailStati
 	id, err := arn.Parse(ip.ARN)
 	if err != nil || id.Partition != owner.Partition || id.Service != "lightsail" ||
 		id.Region != owner.Region || id.AccountID != owner.AccountID || !strings.HasPrefix(id.Resource, "StaticIp/") ||
-		ip.Name == "" || net.ParseIP(ip.Address).To4() == nil || aws.ToBool(row.IsAttached) != (ip.AttachedTo != "") {
+		ip.Name == "" || net.ParseIP(ip.Address).To4() == nil || row.IsAttached == nil || *row.IsAttached != (ip.AttachedTo != "") {
 		return LightsailStaticIP{}, errors.New("invalid or incomplete Lightsail Static IP identity")
 	}
 	return ip, nil
@@ -71,39 +75,57 @@ func (p *awsProvider) AttachedStaticIP(ctx context.Context, ref, identity string
 	if err != nil {
 		return LightsailStaticIP{}, err
 	}
+	ips, err := listLightsailStaticIPs(ctx, client, owner, instance)
+	if err != nil {
+		return LightsailStaticIP{}, err
+	}
+	switch len(ips) {
+	case 0:
+		return LightsailStaticIP{}, ErrNotFound
+	case 1:
+		return ips[0], nil
+	default:
+		return LightsailStaticIP{}, errors.New("multiple Static IPs reported for one Lightsail instance")
+	}
+}
+
+func (p *awsProvider) ListStaticIPs(ctx context.Context, ref, identity string) ([]LightsailStaticIP, error) {
+	client, _, owner, err := p.lightsailInstanceClient(ref, identity)
+	if err != nil {
+		return nil, err
+	}
+	return listLightsailStaticIPs(ctx, client, owner, "")
+}
+
+func listLightsailStaticIPs(ctx context.Context, client *lightsail.Client, owner arn.ARN, instance string) ([]LightsailStaticIP, error) {
 	var token *string
 	seen := map[string]bool{}
-	var attached LightsailStaticIP
+	ips := []LightsailStaticIP{}
 	for {
 		page, err := client.GetStaticIps(ctx, &lightsail.GetStaticIpsInput{PageToken: token})
 		if err != nil {
-			return LightsailStaticIP{}, awsInstanceError(err)
+			return nil, awsInstanceError(err)
 		}
 		for _, row := range page.StaticIps {
-			if aws.ToString(row.AttachedTo) != instance {
+			if instance != "" && aws.ToString(row.AttachedTo) != instance {
 				continue
 			}
-			if attached.Name != "" {
-				return LightsailStaticIP{}, errors.New("multiple Static IPs reported for one Lightsail instance")
-			}
-			attached, err = readLightsailIP(row, owner)
+			ip, err := readLightsailIP(row, owner)
 			if err != nil {
-				return LightsailStaticIP{}, err
+				return nil, err
 			}
+			ips = append(ips, ip)
 		}
 		next := aws.ToString(page.NextPageToken)
 		if next == "" {
 			break
 		}
 		if seen[next] {
-			return LightsailStaticIP{}, errors.New("Lightsail repeated a Static IP pagination token")
+			return nil, errors.New("Lightsail repeated a Static IP pagination token")
 		}
 		seen[next], token = true, page.NextPageToken
 	}
-	if attached.Name == "" {
-		return LightsailStaticIP{}, ErrNotFound
-	}
-	return attached, nil
+	return ips, nil
 }
 
 func (p *awsProvider) GetStaticIP(ctx context.Context, ref, identity, name string) (LightsailStaticIP, error) {
@@ -172,8 +194,8 @@ func (p *awsProvider) ChangeStaticIP(ctx context.Context, ref, identity string, 
 				return nil, fmt.Errorf("%w: Static IP is attached to another instance", ErrLightsailIPRejected)
 			}
 		case LightsailReleaseIP:
-			if actual.AttachedTo != "" {
-				return nil, fmt.Errorf("%w: Static IP is still attached", ErrLightsailIPRejected)
+			if actual.AttachedTo != "" || (ip.Address != "" && actual.Address != ip.Address) {
+				return nil, fmt.Errorf("%w: Static IP is attached or its address changed", ErrLightsailIPRejected)
 			}
 		}
 	}

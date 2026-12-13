@@ -34,6 +34,11 @@ func (o *Orchestrator) changeLightsailIP(ctx context.Context, api providers.Ligh
 		if done {
 			if found {
 				*ip = actual
+				if action == providers.LightsailAllocateIP || action == providers.LightsailAttachIP {
+					if err := o.rememberLightsailIP(s, actual, action == providers.LightsailAttachIP); err != nil {
+						return err
+					}
+				}
 			}
 			state.Request = nil
 			return o.checkpointAWS(o.DB, s, op)

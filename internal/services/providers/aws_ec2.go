@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -152,11 +153,68 @@ type ec2Instance struct {
 		Value string `xml:"value"`
 	} `xml:"tagSet>item"`
 	Interfaces []struct {
+		ID               string         `xml:"networkInterfaceId"`
 		Association      ec2Association `xml:"association"`
 		PrivateAddresses []struct {
 			Association ec2Association `xml:"association"`
 		} `xml:"privateIpAddressesSet>item"`
 	} `xml:"networkInterfaceSet>item"`
+}
+
+type EC2ElasticAddress struct {
+	AllocationID string
+	Address      string
+	OnInstance   bool
+	Associated   bool
+}
+
+type EC2IPInventory interface {
+	ListElasticAddresses(ctx context.Context, instance AWSInstance) ([]EC2ElasticAddress, error)
+}
+
+func (p *awsProvider) ListElasticAddresses(ctx context.Context, instance AWSInstance) ([]EC2ElasticAddress, error) {
+	cfg, id, err := p.target(instance.Ref)
+	if err != nil {
+		return nil, err
+	}
+	if p.typ != "aws_ec2" {
+		return nil, fmt.Errorf("Elastic IP inventory requires an EC2 account")
+	}
+	var response struct {
+		Addresses []struct {
+			AllocationID     string `xml:"allocationId"`
+			AssociationID    string `xml:"associationId"`
+			InstanceID       string `xml:"instanceId"`
+			InterfaceID      string `xml:"networkInterfaceId"`
+			InterfaceOwnerID string `xml:"networkInterfaceOwnerId"`
+			PrivateIP        string `xml:"privateIpAddress"`
+			PublicIP         string `xml:"publicIp"`
+			CarrierIP        string `xml:"carrierIp"`
+			CustomerOwnedIP  string `xml:"customerOwnedIp"`
+			ServiceManaged   string `xml:"serviceManaged"`
+		} `xml:"addressesSet>item"`
+	}
+	if err := ec2Query(ctx, cfg, "DescribeAddresses", url.Values{}, &response); err != nil {
+		return nil, err
+	}
+	interfaces := make(map[string]bool, len(instance.networkInterfaces))
+	for _, eni := range instance.networkInterfaces {
+		interfaces[eni] = true
+	}
+	out := make([]EC2ElasticAddress, 0, len(response.Addresses))
+	for _, a := range response.Addresses {
+		ip, err := netip.ParseAddr(a.PublicIP)
+		if err != nil || !ip.Is4() || a.AllocationID == "" || a.CarrierIP != "" || a.CustomerOwnedIP != "" {
+			continue
+		}
+		out = append(out, EC2ElasticAddress{
+			AllocationID: a.AllocationID, Address: ip.String(),
+			OnInstance: a.InstanceID == id || (a.InstanceID == "" && interfaces[a.InterfaceID]),
+			Associated: a.AssociationID != "" || a.InstanceID != "" || a.InterfaceID != "" ||
+				a.InterfaceOwnerID != "" || a.PrivateIP != "" || a.ServiceManaged != "",
+		})
+	}
+	return out, nil
 }
 
 type ec2Association struct {

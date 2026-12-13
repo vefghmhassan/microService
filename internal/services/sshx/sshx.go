@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -70,25 +69,34 @@ func Dial(ctx context.Context, host string, port int, kp *Keypair, knownHostKey 
 }
 
 func dialUser(ctx context.Context, host string, port int, user string, signer ssh.Signer, knownHostKey string) (*Client, error) {
-	var mu sync.Mutex
+	return dialWithAuth(ctx, host, port, user, ssh.PublicKeys(signer), knownHostKey)
+}
+
+func dialWithAuth(ctx context.Context, host string, port int, user string, auth ssh.AuthMethod, knownHostKey string) (*Client, error) {
 	var seen string
 	cfg := &ssh.ClientConfig{
 		User:    user,
-		Auth:    []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:    []ssh.AuthMethod{auth},
 		Timeout: 15 * time.Second,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			got := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-			mu.Lock()
 			seen = got
-			mu.Unlock()
 			if knownHostKey != "" && knownHostKey != got && !slices.Contains(strings.Split(knownHostKey, ","), ssh.FingerprintSHA256(key)) {
 				return fmt.Errorf("host key changed for %s", host)
 			}
 			return nil
 		},
 	}
+	c, err := dialConfig(ctx, host, port, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{c: c, HostKey: seen}, nil
+}
+
+func dialConfig(ctx context.Context, host string, port int, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	addr := net.JoinHostPort(host, fmt.Sprint(port))
-	d := net.Dialer{Timeout: 15 * time.Second}
+	d := net.Dialer{Timeout: cfg.Timeout}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
@@ -98,6 +106,8 @@ func dialUser(ctx context.Context, host string, port int, user string, signer ss
 		deadline = limit
 	}
 	_ = conn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		conn.Close()
@@ -106,7 +116,53 @@ func dialUser(ctx context.Context, host string, port int, user string, signer ss
 	_ = conn.SetDeadline(time.Time{})
 	c := ssh.NewClient(sc, chans, reqs)
 	go keepAlive(c, keepAliveEvery)
-	return &Client{c: c, HostKey: seen}, nil
+	return c, nil
+}
+
+// ProbeHost stops during key exchange, before any user authentication.
+func ProbeHost(ctx context.Context, host string, port int) (string, error) {
+	var fingerprint string
+	stop := errors.New("SSH host key recorded")
+	cfg := &ssh.ClientConfig{
+		User: "microserver", Timeout: 15 * time.Second,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fingerprint = ssh.FingerprintSHA256(key)
+			return stop
+		},
+	}
+	if _, err := dialConfig(ctx, host, port, cfg); !errors.Is(err, stop) {
+		return "", err
+	}
+	return fingerprint, nil
+}
+
+// LoginAuth validates one supplied SSH credential without exposing parse errors
+// that may contain material from the supplied key.
+func LoginAuth(password, privateKey, passphrase string) (ssh.AuthMethod, error) {
+	if password != "" && privateKey == "" && passphrase == "" {
+		return ssh.Password(password), nil
+	}
+	if password != "" || privateKey == "" {
+		return nil, errors.New("provide exactly one SSH password or private key")
+	}
+	var signer ssh.Signer
+	var err error
+	if passphrase == "" {
+		signer, err = ssh.ParsePrivateKey([]byte(privateKey))
+	} else {
+		signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(privateKey), []byte(passphrase))
+	}
+	if err != nil {
+		return nil, errors.New("invalid SSH private key or passphrase")
+	}
+	return ssh.PublicKeys(signer), nil
+}
+
+func DialLogin(ctx context.Context, host string, port int, user, knownHostKey string, auth ssh.AuthMethod) (*Client, error) {
+	if knownHostKey == "" {
+		return nil, errors.New("SSH host fingerprint is required")
+	}
+	return dialWithAuth(ctx, host, port, user, auth, knownHostKey)
 }
 
 // keepAliveEvery is how often a connection is probed (shortened by tests).

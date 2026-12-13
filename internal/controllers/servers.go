@@ -118,6 +118,9 @@ func (a *App) ServerAction(kind string) fiber.Handler {
 		if s.Status == models.ServerDeleted {
 			return errJSON(c, fiber.StatusConflict, "server is deleted")
 		}
+		if err := sshServerAction(s, kind); err != nil {
+			return errJSON(c, fiber.StatusConflict, err.Error())
+		}
 		if s.IsAWS() {
 			switch kind {
 			case orchestrator.KindRotate:

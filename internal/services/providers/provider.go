@@ -20,13 +20,14 @@ const (
 )
 
 type Option struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Country     string   `json:"country,omitempty"`
-	PriceHourly float64  `json:"price_hourly,omitempty"`
-	PriceMonth  float64  `json:"price_monthly,omitempty"`
-	Zones       []string `json:"zones,omitempty"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Description        string   `json:"description,omitempty"`
+	Country            string   `json:"country,omitempty"`
+	PriceHourly        float64  `json:"price_hourly,omitempty"`
+	PriceHourlyDisplay string   `json:"price_hourly_display,omitempty"`
+	PriceMonth         float64  `json:"price_monthly,omitempty"`
+	Zones              []string `json:"zones,omitempty"`
 }
 
 type CreateRequest struct {

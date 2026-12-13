@@ -6,7 +6,7 @@ import { minutesLabel } from '../lib/format'
 import type { Job, Server } from '../api/types'
 import { publicIP } from './ServerIP'
 import { awsPanelAvailable, isAWSServer, usesLightsailStaticIP } from '../lib/aws'
-import { awsDetachAction, canRun, menuActions } from './serverMenu'
+import { awsDetachAction, canRun, menuActions, sshDetachAction } from './serverMenu'
 
 /**
  * ServerActions is the action bar for one server. "Rotate IP" is the main
@@ -73,7 +73,8 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
     const a = menuActions.find((x) => x.key === key)
     const go = () => {
       switch (key) {
-        case 'delete': return remove.mutateAsync()
+        case 'delete':
+        case sshDetachAction: return remove.mutateAsync()
         case 'schedule-delete': return schedule.mutateAsync()
         case 'cancel-delete': return unschedule.mutateAsync()
         default: return run.mutateAsync({ action: key })
@@ -109,11 +110,11 @@ export function ServerActions({ server, compact, onJob }: { server: Server; comp
         })}>خاموش کردن</Button>
       )}
       {more.length > 0 && <Space.Compact>
-        {awsAvailable && <Button type="primary" icon={<SwapOutlined />} aria-label="تعویض IP" disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
+        {awsAvailable && !server.ssh_attached && <Button type="primary" icon={<SwapOutlined />} aria-label="تعویض IP" disabled={busy || server.status === 'deleted'} onClick={() => setRotateOpen(true)}>
           {compact ? null : 'تعویض IP'}
         </Button>}
         {awsAvailable && !compact && (
-          <Button icon={<ReloadOutlined />} disabled={server.status === 'deleted'} loading={run.isPending && run.variables?.action === 'check'} onClick={() => run.mutate({ action: 'check' })}>
+          <Button icon={<ReloadOutlined />} disabled={server.status === 'deleted' || !!server.ssh_setup} loading={run.isPending && run.variables?.action === 'check'} onClick={() => run.mutate({ action: 'check' })}>
             چک
           </Button>
         )}

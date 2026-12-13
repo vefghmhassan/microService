@@ -17,13 +17,13 @@ import (
 
 var ErrAWSRegistered = errors.New("AWS instance is already registered")
 
-type awsSudoRemote struct{ Remote }
+type sudoRemote struct{ Remote }
 
-func (r awsSudoRemote) Run(ctx context.Context, cmd string, logLine func(string)) (string, error) {
+func (r sudoRemote) Run(ctx context.Context, cmd string, logLine func(string)) (string, error) {
 	return r.Remote.Run(ctx, "sudo -n bash -c "+sshx.ShellQuote(cmd), logLine)
 }
 
-func (r awsSudoRemote) ReadFile(ctx context.Context, path string) (string, error) {
+func (r sudoRemote) ReadFile(ctx context.Context, path string) (string, error) {
 	return r.Run(ctx, "cat "+sshx.ShellQuote(path), nil)
 }
 

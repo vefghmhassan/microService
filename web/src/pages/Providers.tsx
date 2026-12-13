@@ -148,13 +148,19 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
   const region = Form.useWatch('default_region', form)
   const desc = types.data?.find((t) => t.type === type)
   const aws = isAWSProvider(type)
+  const ovh = type === 'ovh'
   const regions = useRegions(aws ? undefined : existing?.id)
   const plans = usePlans(aws ? undefined : existing?.id, region)
 
   useEffect(() => {
     if (!account) return
     form.resetFields()
-    if (existing) form.setFieldsValue({ ...existing, credentials: existing.credentials })
+    if (existing) {
+      const credentials = existing.type === 'ovh'
+        ? { ...existing.credentials, endpoint: existing.credentials.endpoint || undefined }
+        : existing.credentials
+      form.setFieldsValue({ ...existing, credentials })
+    }
   }, [account]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useAction((v: FormValues) => (existing ? put(`/providers/${existing.id}`, v) : post('/providers', v)), {
@@ -187,9 +193,17 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
         {desc?.fields.map((f) => (
           <Form.Item key={f.key} name={['credentials', f.key]} label={f.label} tooltip={f.hint}
             rules={[{ required: isNew && !f.optional, message: `${f.label} لازم است` }]}>
-            {f.secret ? <Input.Password dir="ltr" autoComplete="off" placeholder={existing ? 'بدون تغییر' : ''} /> : <Input dir="ltr" />}
+            {ovh && f.key === 'endpoint' ? <Select placeholder="ovh-eu" options={
+              [...new Set(['ovh-eu', 'ovh-ca', 'ovh-us', existing?.credentials.endpoint].filter((v): v is string => !!v))]
+                .map((value) => ({ value, label: value }))
+            } /> : f.secret ? <Input.Password dir="ltr" autoComplete="off" placeholder={existing ? 'بدون تغییر' : ''} /> : <Input dir="ltr" />}
           </Form.Item>
         ))}
+        {ovh && <Typography.Paragraph type="secondary">
+          برای ساخت کلید، endpoint حساب OVHcloud را انتخاب کنید. در Consumer Key برای پروژهٔ خود دسترسی خواندن پروژه،
+          مناطق، پلن‌ها، ایمیج‌ها، کلیدهای SSH و ماشین‌ها را بدهید. ساخت کلید SSH و ساخت و حذف ماشین هم دسترسی نوشتن
+          می‌خواهد. خواندن <bdi>/me</bdi> برای قیمت و <bdi>/usage/current</bdi> برای هزینهٔ پروژه استفاده می‌شود.
+        </Typography.Paragraph>}
         <Row gutter={12}>
           {!aws && <>
           <Col xs={24} sm={12}>
@@ -204,7 +218,7 @@ function ProviderModal({ account, onClose }: { account: ProviderAccount | 'new' 
             <Form.Item name="default_plan" label="پلن پیش‌فرض">
               {existing ? (
                 <Select allowClear showSearch={{ optionFilterProp: 'label' }} loading={plans.isLoading}
-                  options={plans.data?.map((p) => ({ value: p.id, label: `${p.name} ${money(p.price_hourly)}` }))} />
+                  options={plans.data?.map((p) => ({ value: p.id, label: `${p.name} ${p.price_hourly_display || money(p.price_hourly)}` }))} />
               ) : <Input dir="ltr" placeholder="cx22" />}
             </Form.Item>
           </Col>

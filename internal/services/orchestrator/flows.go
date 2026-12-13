@@ -101,8 +101,15 @@ func (o *Orchestrator) provision(ctx context.Context, r *jobs.Run) error {
 		if s.Region == "" || s.Plan == "" {
 			return errors.New("region and plan are required (set them on the request or as account defaults)")
 		}
-		if err := o.DB.Create(&s).Error; err != nil {
-			return err
+		var createErr error
+		if _, ok := prov.(*providers.OVH); ok {
+			s.OVHProvisionSlot = fmt.Sprintf("job:%d", r.Job.ID)
+			createErr = o.DB.Where("ovh_provision_slot = ?", s.OVHProvisionSlot).FirstOrCreate(&s).Error
+		} else {
+			createErr = o.DB.Create(&s).Error
+		}
+		if createErr != nil {
+			return createErr
 		}
 		r.SetServer(s.ID)
 		s.ProviderAccount = &acc
@@ -116,12 +123,31 @@ func (o *Orchestrator) provision(ctx context.Context, r *jobs.Run) error {
 			req.ReuseIPRef = ip.Ref
 			r.Info("retrying kept IP %s (filtered since %v)", ip.Address, ip.FilteredAt)
 		}
-		inst, err := prov.Create(ctx, req)
-		if err != nil {
-			return o.fail(r, &s, fmt.Errorf("create: %w", err))
+		if ovh, ok := prov.(*providers.OVH); ok {
+			if s.ProviderRef == "" {
+				inst, err := o.createOVHInstance(ctx, r, ovh, &s, req)
+				if err != nil {
+					if ctx.Err() != nil {
+						return err
+					}
+					return o.fail(r, &s, fmt.Errorf("create: %w", err))
+				}
+				if err := o.saveOVHCreated(&s, inst); err != nil {
+					if ctx.Err() != nil {
+						return err
+					}
+					return o.fail(r, &s, err)
+				}
+				r.PublishServer(&s)
+			}
+		} else {
+			inst, err := prov.Create(ctx, req)
+			if err != nil {
+				return o.fail(r, &s, fmt.Errorf("create: %w", err))
+			}
+			s.ProviderRef = inst.Ref
+			o.save(r, &s, "provider_ref")
 		}
-		s.ProviderRef = inst.Ref
-		o.save(r, &s, "provider_ref")
 		r.Mark("create")
 	}
 
@@ -407,24 +433,20 @@ func (o *Orchestrator) rotateOnce(ctx context.Context, r *jobs.Run, prov provide
 	prevStatus := s.Status
 	o.setStatus(r, s, models.ServerRotating)
 	r.Info("rotating via %s (keep old: %t)", caps.RotateMethod, opts.KeepOld)
-	res, err := prov.RotateIP(ctx, instanceOf(s), opts)
+	var res *providers.RotateResult
+	var err error
+	ovh, isOVH := prov.(*providers.OVH)
+	if isOVH {
+		res, err = o.rotateOVH(ctx, r, ovh, s, opts.Create)
+	} else {
+		res, err = prov.RotateIP(ctx, instanceOf(s), opts)
+	}
 	if err != nil {
 		s.Status = prevStatus
 		o.save(r, s, "status")
 		return nil, fmt.Errorf("rotate: %w", err)
 	}
-	o.poolRetire(s, res.OldIP, res.OldIPRef, res.OldKept, oldFiltered, caps.CanKeepOldIP, "rotated away")
-
 	oldPublic := s.PublicIP()
-	// Filtered or swapped on request: either way, not this address again soon.
-	banReason := "rotated away"
-	if oldFiltered {
-		banReason = "filtered; rotated away"
-	}
-	o.banIP(r, s.ProviderAccountID, s.Region, res.OldIP, banReason)
-	if oldPublic != res.OldIP {
-		o.banIP(r, s.ProviderAccountID, s.Region, oldPublic, banReason)
-	}
 	s.IPv4, s.IPRef, s.IPv6 = res.Instance.IPv4, res.Instance.IPRef, res.Instance.IPv6
 	s.IPSince = timeNow()
 	if res.Recreated {
@@ -444,9 +466,30 @@ func (o *Orchestrator) rotateOnce(ctx context.Context, r *jobs.Run, prov provide
 	}
 	s.RotateCount++
 	s.Status = prevStatus
-	o.save(r, s, "ipv4", "ip_ref", "ipv6", "ip_since", "provider_ref", "ssh_host_key", "applied_hash",
+	fields := []string{"ipv4", "ip_ref", "ipv6", "ip_since", "provider_ref", "ssh_host_key", "applied_hash",
 		"sync_status", "xui_port", "xui_token", "node_token", "ip_cert", "cert_ip", "cert_not_after",
-		"identity_seed", "identity_ver", "reality_sni", "reality_sni_auto", "profile", "role", "rotate_count", "status")
+		"identity_seed", "identity_ver", "reality_sni", "reality_sni_auto", "profile", "role", "rotate_count", "status"}
+	if isOVH {
+		s.OVHCreateIntent = ""
+		if r.Job.Kind == KindRotate && !r.Done("rotate") {
+			s.OVHRotationJobID = r.Job.ID
+		}
+		if err := o.DB.Model(s).Select(append(fields, "ovh_create_intent", "ovh_rotation_job_id")).Updates(s).Error; err != nil {
+			return nil, err
+		}
+		r.PublishServer(s)
+	} else {
+		o.save(r, s, fields...)
+	}
+	o.poolRetire(s, res.OldIP, res.OldIPRef, res.OldKept, oldFiltered, caps.CanKeepOldIP, "rotated away")
+	banReason := "rotated away"
+	if oldFiltered {
+		banReason = "filtered; rotated away"
+	}
+	o.banIP(r, s.ProviderAccountID, s.Region, res.OldIP, banReason)
+	if oldPublic != res.OldIP {
+		o.banIP(r, s.ProviderAccountID, s.Region, oldPublic, banReason)
+	}
 	o.poolUse(s)
 	if s.Family() == models.FamilyV6 {
 		r.Info("new IPv6 %s (old %s)", s.IPv6, oldPublic)
@@ -467,6 +510,9 @@ func (o *Orchestrator) rotate(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
+	if s.SSHAttached {
+		return ErrSSHProviderOperation
+	}
 	if s.IsAWS() {
 		return errors.New("use the AWS power workflow")
 	}
@@ -485,13 +531,17 @@ func (o *Orchestrator) rotate(ctx context.Context, r *jobs.Run) error {
 	}
 	if !r.Done("rotate") {
 		r.Step("rotate IP")
-		// The old IP counts as filtered only if the last check said so.
-		oldFiltered := s.Status == models.ServerFiltered || (s.LastCheckOK != nil && !*s.LastCheckOK)
-		res, err := o.rotateOnce(ctx, r, prov, s, p.KeepOld, p.ReuseIPID, oldFiltered)
-		if err != nil {
-			return o.fail(r, s, err)
+		recreated := s.OVHRotationJobID != 0 && s.OVHRotationJobID == r.Job.ID
+		if !recreated {
+			// The old IP counts as filtered only if the last check said so.
+			oldFiltered := s.Status == models.ServerFiltered || (s.LastCheckOK != nil && !*s.LastCheckOK)
+			res, err := o.rotateOnce(ctx, r, prov, s, p.KeepOld, p.ReuseIPID, oldFiltered)
+			if err != nil {
+				return o.fail(r, s, err)
+			}
+			recreated = res.Recreated
 		}
-		if res.Recreated {
+		if recreated {
 			r.Set("recreated", "true")
 		}
 		r.Mark("rotate")
@@ -708,6 +758,9 @@ func (o *Orchestrator) install(ctx context.Context, r *jobs.Run) error {
 	}
 	if s.IsAWS() {
 		return providers.ErrAWSAttachOnly
+	}
+	if s.SSHAttached && (s.SSHSetup != "" || p.Fresh || p.ReplaceServerID != 0) {
+		return ErrSSHSetupState
 	}
 	o.assignHostname(r, s, p.ReplaceServerID)
 	if !r.Done("install") {
@@ -1409,7 +1462,9 @@ func (o *Orchestrator) check(ctx context.Context, r *jobs.Run) error {
 	o.recordCheck(r, s, res)
 	switch res.Verdict {
 	case checker.Filtered:
-		o.banServerIPs(r, s, "filtered (periodic check)")
+		if !s.SSHAttached {
+			o.banServerIPs(r, s, "filtered (periodic check)")
+		}
 		if s.Status != models.ServerFiltered {
 			o.setStatus(r, s, models.ServerFiltered)
 			// Once per block: which of the other inbound ports still answer.
@@ -1420,7 +1475,7 @@ func (o *Orchestrator) check(ctx context.Context, r *jobs.Run) error {
 			}
 			o.notify("⛔️ سرور %s (%s) فیلتر شده است\n%s%s", s.Name, s.PublicIP(), res.Summary, ports)
 		}
-		if o.Settings.Bool(settings.AutoRotate) && s.DeleteAt == nil {
+		if !s.SSHAttached && o.Settings.Bool(settings.AutoRotate) && s.DeleteAt == nil {
 			id := s.ID
 			var err error
 			if s.IsAWS() {
@@ -1464,6 +1519,9 @@ func (o *Orchestrator) delete(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
+	if s.SSHAttached {
+		return o.detachSSH(ctx, r, s)
+	}
 	if s.IsAWS() || providers.IsAWS(s.ProviderAccount.Type) {
 		return ErrAWSDeleteProtected
 	}
@@ -1473,12 +1531,33 @@ func (o *Orchestrator) delete(ctx context.Context, r *jobs.Run) error {
 	}
 	r.Step("delete server")
 	o.setStatus(r, s, models.ServerDeleting)
-	if s.ProviderRef != "" {
+	if s.ProviderAccount.Type == "ovh" {
+		// Provision jobs can start before they have a server lock. Re-read
+		// the create record after claiming deletion so it cannot be missed.
+		if err := o.DB.Select("provider_ref", "ovh_create_intent").First(s, s.ID).Error; err != nil {
+			return err
+		}
+	}
+	if s.ProviderRef != "" || s.OVHCreateIntent != "" {
 		prov, err := o.Provider(s.ProviderAccount)
 		if err != nil {
 			return err
 		}
-		err = prov.Delete(ctx, s.ProviderRef)
+		if ovh, ok := prov.(*providers.OVH); ok && s.OVHCreateIntent != "" {
+			pending, err := o.findOVHCreated(ctx, r, ovh, s)
+			if err != nil {
+				return o.fail(r, s, err)
+			}
+			if err := ovh.Delete(ctx, pending.Ref); err != nil && !errors.Is(err, providers.ErrNotFound) {
+				return o.fail(r, s, err)
+			}
+			if err := o.clearOVHCreateIntent(s); err != nil {
+				return o.fail(r, s, err)
+			}
+		}
+		if s.ProviderRef != "" {
+			err = prov.Delete(ctx, s.ProviderRef)
+		}
 		switch {
 		case errors.Is(err, providers.ErrNotFound):
 			// Deleted in the provider's console: only the panel's side is left.

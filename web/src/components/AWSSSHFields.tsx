@@ -18,11 +18,16 @@ export async function readAWSSSHValues<T extends AWSSSHValues>(values: T) {
   return { ...rest, ssh_private_key: await ssh_private_key.text() }
 }
 
-function KeyFileInput({ value: _value, onChange, ...props }: Omit<InputProps, 'value' | 'onChange' | 'type'> & {
+export function KeyFileInput({ value: _value, onChange, ...props }: Omit<InputProps, 'value' | 'onChange' | 'type'> & {
   value?: File
   onChange?: (file: File | undefined) => void
 }) {
   return <Input {...props} type="file" dir="ltr" onChange={(event) => onChange?.(event.target.files?.[0])} />
+}
+
+export function validateSSHKeyFile(_: unknown, file?: File) {
+  return file && (file.size === 0 || file.size > 32768)
+    ? Promise.reject(new Error('حجم فایل باید حداکثر ۳۲ کیلوبایت باشد و فایل خالی نباشد')) : Promise.resolve()
 }
 
 export function AWSSSHFields({ advanced, disabled }: { advanced: boolean; disabled?: boolean }) {
@@ -33,8 +38,7 @@ export function AWSSSHFields({ advanced, disabled }: { advanced: boolean; disabl
       </Form.Item>
       <Form.Item name="ssh_private_key" label="فایل کلید خصوصی SSH (PEM یا OpenSSH)" rules={[
         { required: true, message: 'فایل کلید خصوصی را انتخاب کنید' },
-        { validator: (_, file?: File) => file && (file.size === 0 || file.size > 32768)
-          ? Promise.reject(new Error('حجم فایل باید حداکثر ۳۲ کیلوبایت باشد و فایل خالی نباشد')) : Promise.resolve() },
+        { validator: validateSSHKeyFile },
       ]}>
         <KeyFileInput disabled={disabled} />
       </Form.Item>

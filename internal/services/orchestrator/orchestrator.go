@@ -50,8 +50,10 @@ const (
 	KindUnpublish     = "unpublish"
 	KindAWSPower      = "aws_power"
 	KindAWSDetach     = "aws_detach"
+	KindAWSReleaseIP  = "aws_release_ip"
 	KindAWSPublishAll = "aws_publish_all"
 	KindAWSRename     = "aws_rename"
+	KindSSHSetup      = "ssh_setup"
 
 	KindLightsailNetwork = "lightsail_network"
 )
@@ -154,6 +156,9 @@ func New(db *gorm.DB, st *settings.Store, key *sshx.Keypair, engine *jobs.Engine
 		return providers.New(acc.Type, json.RawMessage(acc.Credentials))
 	}
 	o.Connect = func(ctx context.Context, s *models.Server) (Remote, string, error) {
+		if s.SSHAttached {
+			return connectAttachedSSH(ctx, s)
+		}
 		if s.IsAWS() {
 			var c *sshx.Client
 			var err error
@@ -166,7 +171,7 @@ func New(db *gorm.DB, st *settings.Store, key *sshx.Keypair, engine *jobs.Engine
 				return nil, "", err
 			}
 			if s.SSHUser != "root" {
-				return awsSudoRemote{Remote: c}, c.HostKey, nil
+				return sudoRemote{Remote: c}, c.HostKey, nil
 			}
 			return c, c.HostKey, nil
 		}
@@ -241,9 +246,11 @@ func (o *Orchestrator) Register() {
 	o.Engine.Register(KindRotate, o.rotate)
 	o.Engine.Register(KindAWSPower, o.awsPower)
 	o.Engine.Register(KindAWSDetach, o.awsDetach)
+	o.Engine.Register(KindAWSReleaseIP, o.awsReleaseIP)
 	o.Engine.Register(KindLightsailNetwork, o.lightsailNetworkJob)
 	o.Engine.Register(KindAWSPublishAll, o.awsPublishAll)
 	o.Engine.Register(KindAWSRename, o.awsRename)
+	o.Engine.Register(KindSSHSetup, o.setupSSHServer)
 	o.Engine.Register(KindCheck, o.check)
 	o.Engine.Register(KindInstall, o.install)
 	o.Engine.Register(KindSync, o.sync)
@@ -290,7 +297,7 @@ func (o *Orchestrator) loadServer(r *jobs.Run) (*models.Server, error) {
 	if isAWSServer(&s) && (s.Status == models.ServerDeleted || s.Status == models.ServerDeleting) {
 		return nil, errors.New("AWS server is being removed or is already deleted")
 	}
-	if s.ProviderAccount == nil {
+	if s.ProviderAccount == nil && !s.SSHAttached {
 		return nil, errors.New("server has no provider account")
 	}
 	return &s, nil
@@ -298,7 +305,11 @@ func (o *Orchestrator) loadServer(r *jobs.Run) (*models.Server, error) {
 
 func (o *Orchestrator) save(r *jobs.Run, s *models.Server, fields ...string) {
 	if len(fields) == 0 {
-		o.DB.Save(s)
+		db := o.DB
+		if s.SSHAttached {
+			db = db.Omit("ProviderAccountID", "ProviderAccount")
+		}
+		db.Save(s)
 	} else {
 		o.DB.Model(s).Select(fields).Updates(s)
 	}

@@ -180,7 +180,7 @@ func (o *Orchestrator) prepareAWSPanel(ctx context.Context, r *jobs.Run, s *mode
 	if s.AWSSetup == awsInstallPanel {
 		r.Step("install 3x-ui")
 		// The installer might have completed just before the worker stopped.
-		recovered, err := o.recoverAWSInstallation(ctx, r, s, remote)
+		recovered, err := o.recoverPanelInstallation(ctx, r, s, remote)
 		if err != nil {
 			return err
 		}
@@ -272,10 +272,10 @@ func (o *Orchestrator) adoptAWSPanel(ctx context.Context, r *jobs.Run, s *models
 	if err := o.waitPanel(ctx, r, s, o.PanelFor(s, remote)); err != nil {
 		return errors.New("اتصال به 3x-ui نصب‌شده تأیید نشد. آدرس و توکن را در تنظیمات پیشرفته بررسی کنید")
 	}
-	return o.saveAWSPanel(s)
+	return o.savePanelCredentials(s)
 }
 
-func (o *Orchestrator) recoverAWSInstallation(ctx context.Context, r *jobs.Run, s *models.Server, remote Remote) (bool, error) {
+func (o *Orchestrator) recoverPanelInstallation(ctx context.Context, r *jobs.Run, s *models.Server, remote Remote) (bool, error) {
 	if s.XUIPort > 0 && s.XUIToken != "" {
 		if _, err := o.PanelFor(s, remote).Status(ctx); err == nil {
 			return true, o.finishPanelInstall(ctx, r, s, remote)
@@ -301,7 +301,7 @@ func (o *Orchestrator) recoverAWSInstallation(ctx context.Context, r *jobs.Run, 
 		return false, nil
 	}
 	*s = candidate
-	if err := o.saveAWSPanel(s); err != nil {
+	if err := o.savePanelCredentials(s); err != nil {
 		return true, err
 	}
 	if err := o.setPanelListen(ctx, r, s, remote, o.Settings.Bool(settings.XUIPublic)); err != nil {
@@ -310,6 +310,6 @@ func (o *Orchestrator) recoverAWSInstallation(ctx context.Context, r *jobs.Run, 
 	return true, o.finishPanelInstall(ctx, r, s, remote)
 }
 
-func (o *Orchestrator) saveAWSPanel(s *models.Server) error {
+func (o *Orchestrator) savePanelCredentials(s *models.Server) error {
 	return o.DB.Model(s).Select("xui_port", "xui_scheme", "xui_base_path", "xui_token", "xui_username", "xui_password", "panel_version").Updates(s).Error
 }

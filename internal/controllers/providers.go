@@ -336,3 +336,25 @@ func (a *App) ProviderPlans(c *fiber.Ctx) error {
 	}
 	return c.JSON(opts)
 }
+
+func (a *App) ProviderImages(c *fiber.Ctx) error {
+	p, err := a.providerFor(c)
+	if err != nil {
+		return err
+	}
+	ovh, ok := p.(*providers.OVH)
+	if !ok {
+		return errJSON(c, fiber.StatusBadRequest, "an OVHcloud Public Cloud account is required")
+	}
+	region := strings.TrimSpace(c.Query("region"))
+	if region == "" {
+		return errJSON(c, fiber.StatusBadRequest, "region is required")
+	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+	defer cancel()
+	images, err := ovh.Images(ctx, region)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	return c.JSON(images)
+}

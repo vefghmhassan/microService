@@ -99,10 +99,9 @@ func (o *Orchestrator) provisionNearest(ctx context.Context, r *jobs.Run, p Auto
 		if err != nil {
 			r.Logf("warn", "%s/%s: %v", acc.Name, rg.ID, err)
 		}
-		if err := o.installKept(r, &p, kept); err != nil {
+		if err := o.installKept(r, &p, kept, key); err != nil {
 			return err
 		}
-		r.Mark(key)
 		need -= len(kept)
 	}
 	if tried == 0 {

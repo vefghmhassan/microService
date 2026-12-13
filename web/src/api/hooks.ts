@@ -14,6 +14,7 @@ export const keys = {
   server: (id: number) => ['servers', id] as const,
   serverChecks: (id: number) => ['servers', id, 'checks'] as const,
   serverLinks: (id: number) => ['servers', id, 'links'] as const,
+  awsIPs: (id: number) => ['aws-ips', id] as const,
   lightsailNetwork: (id: number) => ['lightsail-network', id] as const,
   lightsailNetworkProfile: (id: number) => ['lightsail-network-profile', id] as const,
   providers: ['providers'] as const,
@@ -73,6 +74,12 @@ export const usePlans = (accountId?: number, region?: string) =>
     queryKey: ['providers', accountId, 'plans', region],
     queryFn: () => get<Option[]>(`/providers/${accountId}/plans?region=${encodeURIComponent(region ?? '')}`),
     enabled: !!accountId && !!region, staleTime: 600_000,
+  })
+export const useProviderImages = (accountId?: number, region?: string) =>
+  useQuery({
+    queryKey: ['providers', accountId, 'images', region],
+    queryFn: () => get<Option[]>(`/providers/${accountId}/images?region=${encodeURIComponent(region ?? '')}`),
+    enabled: !!accountId && !!region, staleTime: 600_000, retry: false,
   })
 export const useLightsailCatalog = (accountId?: number, region?: string) =>
   useQuery({
@@ -217,6 +224,9 @@ export function useLiveEvents(enabled: boolean) {
           schedule(JSON.stringify(keys.dashboard))
           if (e.job_id) schedule(JSON.stringify(keys.job(e.job_id)))
           const job = e.data as Job | undefined
+          if (e.server_id && job && ['aws_power', 'aws_detach', 'aws_release_ip'].includes(job.kind)) {
+            schedule(JSON.stringify(keys.awsIPs(e.server_id)))
+          }
           if (e.server_id && job && (job.kind === 'lightsail_network'
             || ((job.kind === 'sync' || job.kind === 'aws_power') && !['queued', 'running'].includes(job.status)))) {
             schedule(JSON.stringify(keys.lightsailNetwork(e.server_id)))

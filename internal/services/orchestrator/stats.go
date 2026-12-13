@@ -284,6 +284,17 @@ func (o *Orchestrator) checkGone(ctx context.Context, s *models.Server, err erro
 // its cap, if automatic replacement is on. It fires once per server.
 func (o *Orchestrator) enforceTrafficCap(s *models.Server) {
 	limit := o.TrafficLimit(s)
+	if s.SSHAttached {
+		reached := limit > 0 && s.TrafficUp+s.TrafficDown >= limit
+		if reached != s.SSHTrafficCapNotified {
+			result := o.DB.Model(s).Where("ssh_traffic_cap_notified <> ? AND status IN ?", reached, []string{models.ServerActive, models.ServerFiltered}).
+				Update("ssh_traffic_cap_notified", reached)
+			if reached && result.Error == nil && result.RowsAffected == 1 {
+				o.notify("⚠️ مصرف سرور SSH %s به سقف %s رسید.", s.Name, humanBytes(limit))
+			}
+		}
+		return
+	}
 	if limit <= 0 || s.ReplacingAt != nil || s.DeleteAt != nil || s.TrafficUp+s.TrafficDown < limit {
 		return
 	}
@@ -386,6 +397,9 @@ func (o *Orchestrator) checkLowUsage(s *models.Server) {
 // QueueReplace builds a replacement for s (same location first, then the
 // priority list), moves its vpn-pannel configs over and deletes s.
 func (o *Orchestrator) QueueReplace(s *models.Server, reason, source string) (*models.Job, error) {
+	if s.SSHAttached {
+		return nil, ErrSSHProviderOperation
+	}
 	if s.IsAWS() {
 		return nil, ErrAWSDeleteProtected
 	}

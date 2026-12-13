@@ -30,6 +30,13 @@ var jobActions = map[string]string{
 // serverOp runs one server-menu action on s. Actions with no job (cancel a
 // scheduled delete) return a nil job.
 func (a *App) serverOp(s *models.Server, action string, params map[string]any, src string) (*models.Job, error) {
+	kind, known := jobActions[action]
+	if !known {
+		kind = action
+	}
+	if err := sshServerAction(s, kind); err != nil {
+		return nil, err
+	}
 	if action == "aws-detach" {
 		return a.Orch.QueueAWSDetach(s.ID, src)
 	}
@@ -48,7 +55,10 @@ func (a *App) serverOp(s *models.Server, action string, params map[string]any, s
 	}
 	gone := s.Status == models.ServerDeleted || s.Status == models.ServerDeleting
 	switch action {
-	case "delete":
+	case "delete", "ssh-detach":
+		if action == "ssh-detach" && !s.SSHAttached {
+			return nil, errServerState("سرور با SSH اضافه نشده است")
+		}
 		if s.Status == models.ServerDeleted {
 			return nil, errServerState("server is deleted")
 		}
@@ -115,7 +125,7 @@ func (a *App) BulkServerAction(c *fiber.Ctx) error {
 		return errJSON(c, fiber.StatusBadRequest, "at most 500 servers at once")
 	}
 	switch in.Action {
-	case "delete", "replace", "schedule-delete", "cancel-delete", "aws-detach":
+	case "delete", "replace", "schedule-delete", "cancel-delete", "aws-detach", "ssh-detach":
 	default:
 		if _, ok := jobActions[in.Action]; !ok {
 			return errJSON(c, fiber.StatusBadRequest, "unknown action")

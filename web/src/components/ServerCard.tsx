@@ -61,8 +61,8 @@ export function ServerCard({ server, limit = 0, onJob, selected, onSelect }: {
           <TrafficBar used={server.traffic_up + server.traffic_down} limit={limit} compact />
         </Flex>
         <Flex gap={6} wrap>
-          <Tag>{server.provider_account?.name ?? '—'}</Tag>
-          <Tag>{server.region}</Tag>
+          <Tag>{server.ssh_attached ? 'متصل با SSH' : server.provider_account?.name ?? '—'}</Tag>
+          {server.region && <Tag>{server.region}</Tag>}
           {server.panel_version && <Tag>3x-ui {server.panel_version}</Tag>}
           <StatusTag map={syncStatus} value={server.sync_status} />
         </Flex>
